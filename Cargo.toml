@@ -1,0 +1,15 @@
+[workspace]
+resolver = "2"
+members = ["proto", "daemon", "app"]
+# La app del celular (Tauri, Android) es su propio workspace: se compila en la torre.
+exclude = ["movil"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true

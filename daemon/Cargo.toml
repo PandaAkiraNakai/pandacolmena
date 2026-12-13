@@ -1,0 +1,13 @@
+[package]
+name = "pandacolmenad"
+version.workspace = true
+edition.workspace = true
+description = "Daemon de PandaColmena: mantiene vivos los agentes de IA de un equipo y reporta su estado"
+
+[dependencies]
+pandacolmena-proto = { path = "../proto" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+portable-pty = "0.9"
+ureq = { version = "3", default-features = false }
+regex = "1"

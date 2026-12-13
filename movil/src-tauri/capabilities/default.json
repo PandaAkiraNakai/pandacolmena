@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/mobile-schema.json",
+  "identifier": "default",
+  "description": "La interfaz llama al núcleo (conectar, enviar, datos, visible) y escucha sus eventos.",
+  "windows": ["main"],
+  "permissions": ["core:default", "notification:default"]
+}

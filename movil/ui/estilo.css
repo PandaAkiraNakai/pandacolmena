@@ -1,0 +1,112 @@
+/* PandaColmena móvil: negro puro (pantalla AMOLED), acento dorado de panal. */
+:root {
+  --fondo: #000;
+  --superficie: #101010;
+  --borde: #262626;
+  --texto: #e8e6df;
+  --tenue: #8a877e;
+  --acento: #f5b82e;
+  --azul: #7aa2f7;
+  --verde: #9ece6a;
+  --ambar: #e0af68;
+  --morado: #bb9af7;
+  --rojo: #f7768e;
+  --arriba: env(safe-area-inset-top, 0px);
+  --abajo: env(safe-area-inset-bottom, 0px);
+}
+* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+html, body { margin: 0; height: 100%; background: var(--fondo); color: var(--texto);
+  font: 15px/1.35 system-ui, sans-serif; overflow: hidden; }
+button { font: inherit; color: var(--texto); background: var(--superficie); border: 1px solid var(--borde);
+  border-radius: 10px; padding: 9px 14px; }
+button:active { filter: brightness(1.4); }
+button.principal { background: var(--acento); color: #000; border-color: var(--acento); font-weight: 600; }
+button.icono { background: none; border: none; font-size: 22px; padding: 6px 10px; }
+.peligro { color: var(--rojo) !important; }
+.oculto { display: none !important; }
+.fila { display: flex; gap: 8px; align-items: center; }
+.fila > button { flex: 1; }
+
+.vista { position: fixed; inset: 0; display: none; flex-direction: column; padding-top: var(--arriba); }
+.vista.activa { display: flex; }
+.barra { display: flex; align-items: center; gap: 4px; padding: 6px 8px; border-bottom: 1px solid var(--borde); min-height: 52px; }
+.barra h1 { flex: 1; margin: 0 8px; font-size: 19px; }
+.titulos { flex: 1; min-width: 0; }
+.titulos .nombre { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.titulos .sub { font-size: 12px; color: var(--tenue); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* Lista */
+#lista { flex: 1; overflow-y: auto; padding: 4px 10px calc(90px + var(--abajo)); }
+.equipo { display: flex; justify-content: space-between; margin: 16px 4px 6px; font-size: 12px; font-weight: 800;
+  letter-spacing: 2px; color: var(--tenue); }
+.equipo .estado { font-weight: 400; letter-spacing: 0; }
+.agente { display: grid; grid-template-columns: 14px 1fr auto; gap: 2px 8px; align-items: center; padding: 11px 10px;
+  border-radius: 12px; background: var(--superficie); margin-bottom: 6px; border-left: 3px solid transparent; }
+.agente.atencion { border-left-color: var(--ambar); }
+.agente .punto { font-size: 10px; }
+.agente .nombre { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.agente .estado-txt { font-size: 12px; }
+.agente .detalle { grid-column: 2 / 4; font-size: 12px; color: var(--tenue); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.vacio { color: var(--tenue); padding: 6px 12px; font-size: 14px; }
+.trabajando { color: var(--azul); } .permiso-c { color: var(--ambar); } .pregunta { color: var(--morado); }
+.listo { color: var(--verde); } .terminado { color: var(--rojo); } .iniciando { color: var(--tenue); }
+.flotante { position: fixed; right: 18px; bottom: calc(18px + var(--abajo)); width: 58px; height: 58px; border-radius: 18px;
+  background: var(--acento); color: #000; border: none; font-size: 30px; line-height: 1; }
+
+/* Terminal */
+/* Pegada abajo: con el teclado abierto se esconde lo de arriba y el prompt sigue a la vista.
+   Si la terminal es más ancha (tiene el tamaño de la laptop) se recorre deslizando hacia los lados. */
+#term { flex: 1; min-height: 0; padding: 4px 2px 0 6px; display: flex; flex-direction: column;
+  justify-content: flex-end; overflow-x: auto; overflow-y: hidden; }
+#term.oculto { display: none !important; }
+
+/* Chat */
+.chat { flex: 1; min-height: 0; overflow-y: auto; padding: 10px 10px 6px; display: flex; flex-direction: column; gap: 8px; }
+.msg { max-width: 88%; padding: 9px 12px; border-radius: 16px; word-wrap: break-word; overflow-wrap: anywhere; font-size: 15px; }
+.msg.usuario { align-self: flex-end; background: #3a2f12; border: 1px solid #5c4a1a; border-bottom-right-radius: 4px; white-space: pre-wrap; }
+.msg.asistente { align-self: flex-start; background: var(--superficie); border: 1px solid var(--borde); border-bottom-left-radius: 4px; }
+.msg.asistente pre { background: #000; border: 1px solid var(--borde); border-radius: 8px; padding: 8px; overflow-x: auto;
+  font-size: 12px; white-space: pre; margin: 6px 0; }
+.msg code { font-family: monospace; font-size: 13px; background: #1c1c1c; padding: 1px 4px; border-radius: 4px; }
+.msg pre code { background: none; padding: 0; }
+.msg.herramienta { align-self: flex-start; max-width: 96%; padding: 2px 6px; font-family: monospace; font-size: 12px;
+  color: var(--tenue); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.indicador { padding: 4px 14px; font-size: 13px; color: var(--azul); }
+.vacio-chat { color: var(--tenue); text-align: center; margin-top: 30%; }
+#term .xterm { flex: 0 0 auto; }
+.permiso { background: rgba(224, 175, 104, .14); border-bottom: 1px solid rgba(224, 175, 104, .4); padding: 10px; }
+#permiso-txt { font-size: 13px; margin-bottom: 8px; word-break: break-word; }
+.teclas { display: flex; gap: 4px; padding: 4px 6px; overflow-x: auto; border-top: 1px solid var(--borde); }
+.teclas button { flex: 0 0 auto; padding: 7px 11px; font-size: 14px; border-radius: 8px; }
+.escribir { display: flex; gap: 6px; padding: 6px 6px calc(6px + var(--abajo)); }
+.escribir textarea { flex: 1; resize: none; max-height: 120px; }
+textarea, input, select { font: inherit; color: var(--texto); background: var(--superficie); border: 1px solid var(--borde);
+  border-radius: 10px; padding: 9px; width: 100%; }
+
+/* Diálogos */
+dialog { background: var(--superficie); color: var(--texto); border: 1px solid var(--borde); border-radius: 18px;
+  width: min(94vw, 520px); max-height: 88vh; padding: 16px; }
+dialog::backdrop { background: rgba(0, 0, 0, .7); }
+dialog h2 { margin: 0 0 12px; font-size: 18px; }
+dialog form > label, dialog form > div > label { display: block; margin: 10px 0; font-size: 13px; color: var(--tenue); }
+dialog label > select, dialog label > input, dialog label > textarea, dialog label > button { margin-top: 4px; color: var(--texto); }
+.interruptor { display: grid !important; grid-template-columns: auto 1fr; gap: 0 10px; color: var(--texto) !important; }
+.interruptor input { width: 20px; height: 20px; }
+.interruptor small { grid-column: 2; color: var(--tenue); }
+.carpeta { width: 100%; text-align: left; font-family: monospace; }
+.explorador { border: 1px solid var(--borde); border-radius: 12px; padding: 8px; margin-bottom: 8px; }
+.explorador .fila > button { flex: 0; }
+#ex-ruta { flex: 1; font-family: monospace; font-size: 12px; direction: rtl; text-align: left; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+#ex-lista { list-style: none; margin: 6px 0; padding: 0; max-height: 34vh; overflow-y: auto; }
+#ex-lista li { padding: 9px 8px; border-radius: 8px; }
+#ex-lista li:active { background: var(--borde); }
+#ex-usar { width: 100%; }
+.ayuda { font-size: 13px; color: var(--tenue); margin-top: 0; }
+.eq { display: grid; grid-template-columns: 1fr 1.3fr 1fr auto; gap: 6px; margin-bottom: 6px; }
+
+/* Avisos */
+#avisos { position: fixed; left: 12px; right: 12px; bottom: calc(90px + var(--abajo)); display: flex; flex-direction: column;
+  gap: 6px; pointer-events: none; z-index: 10; }
+.aviso { background: #1d1d1d; border: 1px solid var(--borde); border-radius: 12px; padding: 10px 12px; font-size: 14px;
+  box-shadow: 0 4px 18px rgba(0, 0, 0, .6); animation: entra .2s ease-out; }
+@keyframes entra { from { transform: translateY(10px); opacity: 0; } }

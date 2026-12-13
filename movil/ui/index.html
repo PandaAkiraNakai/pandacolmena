@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+  <meta name="color-scheme" content="dark">
+  <title>PandaColmena</title>
+  <link rel="stylesheet" href="vendor/xterm.css">
+  <link rel="stylesheet" href="estilo.css">
+</head>
+<body>
+  <!-- Lista de agentes -->
+  <section id="vista-lista" class="vista activa">
+    <header class="barra">
+      <h1>PandaColmena</h1>
+      <button id="btn-locales" class="icono peligro oculto" title="Apagar las IA locales">⏻</button>
+      <button id="btn-ajustes" class="icono" title="Equipos">⚙</button>
+    </header>
+    <main id="lista"></main>
+    <button id="btn-nuevo" class="flotante" title="Nuevo agente">＋</button>
+  </section>
+
+  <!-- Terminal de un agente -->
+  <section id="vista-terminal" class="vista">
+    <header class="barra">
+      <button id="btn-volver" class="icono" title="Volver">‹</button>
+      <div class="titulos">
+        <div id="t-nombre" class="nombre"></div>
+        <div id="t-sub" class="sub"></div>
+      </div>
+      <button id="btn-modo" class="icono" title="Ver la terminal">⌨</button>
+      <button id="btn-renombrar" class="icono" title="Cambiar el nombre">✎</button>
+      <button id="btn-detener" class="icono peligro" title="Detener">■</button>
+    </header>
+    <div id="permiso" class="permiso oculto">
+      <div id="permiso-txt"></div>
+      <div class="fila">
+        <button data-resp="rechazar">Rechazar</button>
+        <button data-resp="siempre">Siempre</button>
+        <button data-resp="aprobar" class="principal">Aprobar</button>
+      </div>
+    </div>
+    <div id="chat" class="chat oculto"></div>
+    <div id="indicador" class="indicador oculto">Trabajando…</div>
+    <div id="term"></div>
+    <div class="teclas">
+      <button data-tecla="esc">Esc</button>
+      <button data-tecla="tab">Tab</button>
+      <button data-tecla="stab">⇧Tab</button>
+      <button data-tecla="ctrlc">^C</button>
+      <button data-tecla="repag">RePág</button>
+      <button data-tecla="avpag">AvPág</button>
+      <button data-tecla="arriba">↑</button>
+      <button data-tecla="abajo">↓</button>
+      <button data-tecla="izq">←</button>
+      <button data-tecla="der">→</button>
+      <button data-tecla="enter">⏎</button>
+    </div>
+    <form id="escribir" class="escribir">
+      <textarea id="texto" rows="1" placeholder="Escribe un mensaje…" enterkeyhint="send"></textarea>
+      <button type="submit" class="principal">Enviar</button>
+    </form>
+  </section>
+
+  <!-- Nuevo agente -->
+  <dialog id="dlg-nuevo">
+    <form method="dialog" id="form-nuevo">
+      <h2>Nuevo agente</h2>
+      <label>Equipo <select id="n-equipo"></select></label>
+      <label class="interruptor"><input type="checkbox" id="n-auto" checked> Elegir el modelo automáticamente
+        <small>Según la tarea y tu uso de Claude</small></label>
+      <div id="n-manual" class="oculto">
+        <label>Agente <select id="n-tipo">
+          <option value="claude">Claude Code</option>
+          <option value="opencode">OpenCode</option>
+          <option value="hackia">HackIA (IA local de ciberseguridad)</option>
+          <option value="terminal">Terminal</option>
+        </select></label>
+        <label>Modelo <select id="n-modelo"></select></label>
+      </div>
+      <label>Carpeta
+        <button type="button" id="n-carpeta" class="carpeta">~</button>
+      </label>
+      <div id="explorador" class="explorador oculto">
+        <div class="fila">
+          <button type="button" id="ex-subir" class="icono">↑</button>
+          <button type="button" id="ex-casa" class="icono">⌂</button>
+          <span id="ex-ruta"></span>
+        </div>
+        <ul id="ex-lista"></ul>
+        <button type="button" id="ex-usar" class="principal">Usar esta carpeta</button>
+      </div>
+      <label>Tarea <textarea id="n-tarea" rows="3" placeholder="Qué quieres que haga"></textarea></label>
+      <label>Nombre (opcional) <input id="n-nombre"></label>
+      <div class="fila">
+        <button value="cancelar" formnovalidate>Cancelar</button>
+        <button id="n-lanzar" value="lanzar" class="principal">Lanzar</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Equipos -->
+  <dialog id="dlg-ajustes">
+    <form method="dialog">
+      <h2>Equipos</h2>
+      <p class="ayuda">Se conecta a cada uno por Tailscale SSH: nombre, su IP de Tailscale (o nombre MagicDNS) y tu usuario en ese equipo.</p>
+      <div id="a-equipos"></div>
+      <button type="button" id="a-agregar">Agregar equipo</button>
+      <div class="fila">
+        <button value="cancelar">Cancelar</button>
+        <button value="guardar" class="principal">Guardar</button>
+      </div>
+    </form>
+  </dialog>
+
+  <div id="avisos"></div>
+
+  <script src="vendor/xterm.js"></script>
+  <script src="vendor/addon-fit.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

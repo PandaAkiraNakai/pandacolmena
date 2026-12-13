@@ -1,0 +1,19 @@
+target/
+# APK compiladas (se publican en Releases)
+movil/apk/
+*.apk
+*.aab
+# Firma de Android: nunca al repositorio
+*.jks
+*.keystore
+firma.properties
+keystore.properties
+# Generado por Gradle / Tauri
+movil/src-tauri/gen/android/.gradle/
+movil/src-tauri/gen/android/build/
+movil/src-tauri/gen/android/app/build/
+movil/src-tauri/gen/android/app/src/main/jniLibs/
+movil/src-tauri/gen/android/app/src/main/assets/
+movil/src-tauri/gen/android/local.properties
+movil/src-tauri/gen/android/.kotlin/
+movil/src-tauri/gen/schemas/
