@@ -109,6 +109,30 @@ dialog label > select, dialog label > input, dialog label > textarea, dialog lab
 .ayuda { font-size: 13px; color: var(--tenue); margin-top: 0; }
 .eq { display: grid; grid-template-columns: 1fr 1.3fr 1fr auto; gap: 6px; margin-bottom: 6px; }
 
+/* Diálogos de pantalla completa (historial, pendientes, uso) */
+dialog.pantalla-completa { width: 100vw; max-width: 100vw; height: 100vh; max-height: 100vh; margin: 0; border-radius: 0;
+  border: none; padding: calc(8px + var(--arriba)) 0 var(--abajo); }
+dialog.pantalla-completa[open] { display: flex; flex-direction: column; }
+.dlg-cab { display: flex; align-items: center; padding: 0 8px 0 16px; }
+.dlg-cab h2 { flex: 1; margin: 0; }
+.dlg-cuerpo { flex: 1; overflow-y: auto; padding: 8px 12px 24px; }
+.item { background: #161616; border: 1px solid var(--borde); border-radius: 12px; padding: 10px 12px; margin-bottom: 8px; }
+.item .t { font-weight: 600; }
+.item .s { font-size: 12px; color: var(--tenue); margin-top: 2px; word-break: break-all; }
+.item .fila { margin-top: 8px; }
+.item .fila > button { flex: 0 0 auto; padding: 6px 12px; font-size: 14px; }
+.grupo { margin: 14px 2px 6px; font-size: 12px; font-weight: 800; letter-spacing: 2px; color: var(--tenue); }
+.barra-uso { height: 12px; border-radius: 6px; background: #222; overflow: hidden; margin: 6px 0 4px; }
+.barra-uso > div { height: 100%; }
+.grafico { width: 100%; height: 160px; display: block; }
+.leyenda { font-size: 12px; color: var(--tenue); display: flex; gap: 14px; }
+.leyenda b { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 4px; vertical-align: middle; }
+
+/* Bloqueo */
+.bloqueo { position: fixed; inset: 0; z-index: 50; background: #000; display: flex; flex-direction: column;
+  align-items: center; justify-content: center; gap: 16px; font-size: 16px; }
+.bloqueo .candado { font-size: 56px; }
+
 /* Avisos */
 #avisos { position: fixed; left: 12px; right: 12px; bottom: calc(90px + var(--abajo)); display: flex; flex-direction: column;
   gap: 6px; pointer-events: none; z-index: 10; }

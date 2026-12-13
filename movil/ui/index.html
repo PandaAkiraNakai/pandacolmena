@@ -14,7 +14,10 @@
     <header class="barra">
       <h1>PandaColmena</h1>
       <button id="btn-locales" class="icono peligro oculto" title="Apagar las IA locales">⏻</button>
-      <button id="btn-ajustes" class="icono" title="Equipos">⚙</button>
+      <button id="btn-historial" class="icono" title="Conversaciones recientes">🕘</button>
+      <button id="btn-pendientes" class="icono" title="Pendientes">☑</button>
+      <button id="btn-uso" class="icono" title="Uso">📊</button>
+      <button id="btn-ajustes" class="icono" title="Ajustes">⚙</button>
     </header>
     <main id="lista"></main>
     <button id="btn-nuevo" class="flotante" title="Nuevo agente">＋</button>
@@ -64,6 +67,8 @@
       <button data-tecla="tres">3</button>
     </div>
     <form id="escribir" class="escribir">
+      <button type="button" id="btn-adjuntar" class="icono" title="Adjuntar foto o archivo">📎</button>
+      <input type="file" id="archivo" class="oculto">
       <textarea id="texto" rows="1" placeholder="Escribe un mensaje…" enterkeyhint="send"></textarea>
       <button type="submit" class="principal">Enviar</button>
     </form>
@@ -113,12 +118,39 @@
       <p class="ayuda">Se conecta a cada uno por Tailscale SSH: nombre, su IP de Tailscale (o nombre MagicDNS) y tu usuario en ese equipo.</p>
       <div id="a-equipos"></div>
       <button type="button" id="a-agregar">Agregar equipo</button>
+      <label class="interruptor"><input type="checkbox" id="a-huella"> Pedir huella
+        <small>Al abrir la app, al volver a ella y antes de aprobar un permiso</small></label>
       <div class="fila">
         <button value="cancelar">Cancelar</button>
         <button value="guardar" class="principal">Guardar</button>
       </div>
     </form>
   </dialog>
+
+  <!-- Conversaciones recientes de cada equipo -->
+  <dialog id="dlg-historial" class="pantalla-completa">
+    <div class="dlg-cab"><h2>Conversaciones recientes</h2><button class="icono cerrar-dlg">✕</button></div>
+    <div id="historial" class="dlg-cuerpo"></div>
+  </dialog>
+
+  <!-- Pendientes de mem -->
+  <dialog id="dlg-pendientes" class="pantalla-completa">
+    <div class="dlg-cab"><h2>Pendientes</h2><button class="icono cerrar-dlg">✕</button></div>
+    <div id="pendientes" class="dlg-cuerpo"></div>
+  </dialog>
+
+  <!-- Uso -->
+  <dialog id="dlg-uso" class="pantalla-completa">
+    <div class="dlg-cab"><h2>Uso</h2><button class="icono cerrar-dlg">✕</button></div>
+    <div id="uso" class="dlg-cuerpo"></div>
+  </dialog>
+
+  <!-- Bloqueo con huella -->
+  <div id="bloqueo" class="bloqueo oculto">
+    <div class="candado">🔒</div>
+    <div>PandaColmena está bloqueada</div>
+    <button id="btn-desbloquear" class="principal">Desbloquear</button>
+  </div>
 
   <div id="avisos"></div>
 

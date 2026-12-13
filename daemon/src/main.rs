@@ -9,6 +9,7 @@
 //! de Claude Code y los eventos del servicio de OpenCode.
 
 mod agentes;
+mod extras;
 mod persistencia;
 mod conversacion;
 mod enrutador;

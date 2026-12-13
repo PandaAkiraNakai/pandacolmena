@@ -1074,7 +1074,10 @@ fn evento(estado: &Rc_, ev: Evento) {
         }
         Evento::Mensaje(_, Servidor::Modelos { .. }) => {}
         Evento::Mensaje(_, Servidor::Conversacion { .. }) => {}
-        Evento::Mensaje(_, Servidor::Pantalla { .. }) => {}
+        Evento::Mensaje(_, Servidor::Pantalla { .. })
+        | Evento::Mensaje(_, Servidor::Historial { .. })
+        | Evento::Mensaje(_, Servidor::ArchivoGuardado { .. })
+        | Evento::Mensaje(_, Servidor::Uso { .. }) => {}
         Evento::Mensaje(m, Servidor::Tamano { id, cols, filas }) => {
             // Otra pantalla (el celular) tomó la terminal con otro tamaño: se limpia la pantalla
             // para que el agente se redibuje a ese tamaño sin dejar restos del anterior.

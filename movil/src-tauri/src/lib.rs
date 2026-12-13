@@ -27,6 +27,7 @@ pub fn run() {
     registrar("inicio");
     tauri::Builder::default()
         .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_biometric::init())
         .manage(conexion::Estado::default())
         .setup(|app| {
             // Android 13+: los avisos necesitan permiso explícito.
@@ -34,6 +35,27 @@ pub fn run() {
             registrar("setup: pidiendo permiso de avisos");
             let r = app.notification().request_permission();
             registrar(&format!("setup: permiso de avisos → {r:?}"));
+            // Avisos de permiso con botones: el toque llega a la interfaz, que pide la huella y responde.
+            use tauri_plugin_notification::{Action, ActionType};
+            let tipos = vec![ActionType::builder("permiso")
+                .actions(vec![
+                    Action::builder("aprobar", "Aprobar").foreground(true).build(),
+                    Action::builder("siempre", "Siempre").foreground(true).build(),
+                    Action::builder("rechazar", "Rechazar").foreground(true).destructive(true).build(),
+                ])
+                .build()];
+            if let Err(e) = app.notification().register_action_types(tipos) {
+                registrar(&format!("setup: tipos de aviso → {e}"));
+            }
+            let h = app.handle().clone();
+            let r = app.notification().on_action(move |a| {
+                use tauri::Emitter;
+                let extra = a.notification().map(|n| serde_json::to_value(n.extra()).unwrap_or_default()).unwrap_or_default();
+                let _ = h.emit("pc-accion", serde_json::json!({ "accion": a.action_id(), "extra": extra }));
+            });
+            if let Err(e) = r {
+                registrar(&format!("setup: escuchar avisos → {e}"));
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![

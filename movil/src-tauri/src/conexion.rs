@@ -221,7 +221,20 @@ fn tramas(app: &AppHandle, m: usize, buf: &mut Vec<u8>, visible: &AtomicBool) ->
                 if msg.get("m").and_then(Value::as_str) == Some("aviso") && !visible.load(Ordering::SeqCst) {
                     let titulo = msg.get("titulo").and_then(Value::as_str).unwrap_or("PandaColmena");
                     let texto = msg.get("texto").and_then(Value::as_str).unwrap_or("");
-                    let _ = app.notification().builder().title(titulo).body(texto).show();
+                    let id = msg.get("id").and_then(Value::as_u64).unwrap_or(0);
+                    // Un aviso por agente (el nuevo reemplaza al anterior); si pide permiso, con botones.
+                    let mut b = app
+                        .notification()
+                        .builder()
+                        .id((m as i32) * 100_000 + id as i32)
+                        .title(titulo)
+                        .body(texto)
+                        .extra("m", m)
+                        .extra("id", id);
+                    if titulo.ends_with("pide permiso") {
+                        b = b.action_type_id("permiso");
+                    }
+                    let _ = b.show();
                 }
                 let _ = app.emit("pc-mensaje", json!({ "m": m, "msg": msg }));
             }

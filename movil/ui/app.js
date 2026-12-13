@@ -382,11 +382,16 @@ document.querySelectorAll('[data-tecla]').forEach((b) => {
   };
 });
 
+/** Responde un permiso; aprobar pide la huella (si está activada). */
+async function responder(m, id, r) {
+  const aprobar = r !== 'rechazar';
+  if (aprobar && !(await verificarHuella('Aprobar el permiso del agente'))) return;
+  enviar(m, { m: 'responder', id, aprobar, siempre: r === 'siempre' });
+}
+
 document.querySelectorAll('[data-resp]').forEach((b) => {
   b.onclick = () => {
-    if (!actual) return;
-    const r = b.dataset.resp;
-    enviar(actual.m, { m: 'responder', id: actual.id, aprobar: r !== 'rechazar', siempre: r === 'siempre' });
+    if (actual) responder(actual.m, actual.id, b.dataset.resp);
   };
 });
 
@@ -460,20 +465,22 @@ alCarpetas = (m, ruta, hijas) => {
   if (!hijas.length) $('#ex-lista').append(el('li', 'vacio', 'Sin subcarpetas'));
 };
 
-$('#btn-nuevo').onclick = () => {
+function abrirNuevo(tarea = '', m = 0) {
   $('#n-equipo').replaceChildren(...equipos.map((e, i) => {
     const o = el('option', '', e.nombre);
     o.value = i;
     return o;
   }));
+  $('#n-equipo').value = String(m);
   carpetaElegida = '~';
   $('#n-carpeta').textContent = '~';
   $('#explorador').classList.add('oculto');
-  $('#n-tarea').value = '';
+  $('#n-tarea').value = tarea;
   $('#n-nombre').value = '';
   llenarModelos();
   $('#dlg-nuevo').showModal();
-};
+}
+$('#btn-nuevo').onclick = () => abrirNuevo();
 $('#n-equipo').onchange = () => {
   carpetaElegida = '~';
   $('#n-carpeta').textContent = '~';
@@ -546,12 +553,14 @@ function filaEquipo(e = { nombre: '', host: '', usuario: '' }) {
 }
 
 $('#btn-ajustes').onclick = () => {
+  $('#a-huella').checked = huellaActiva();
   $('#a-equipos').replaceChildren(...equipos.map((e) => filaEquipo(e)));
   $('#dlg-ajustes').showModal();
 };
 $('#a-agregar').onclick = () => $('#a-equipos').append(filaEquipo());
 $('#dlg-ajustes').addEventListener('close', () => {
   if ($('#dlg-ajustes').returnValue !== 'guardar') return;
+  localStorage.setItem('huella', $('#a-huella').checked ? 'si' : 'no');
   const nuevos = [...$('#a-equipos').children]
     .map((f) => ({ nombre: f.children[0].value.trim(), host: f.children[1].value.trim(), usuario: f.children[2].value.trim() }))
     .filter((e) => e.nombre && e.host && e.usuario);
@@ -560,6 +569,280 @@ $('#dlg-ajustes').addEventListener('close', () => {
   localStorage.setItem('equipos', JSON.stringify(equipos));
   conectar();
 });
+
+// ---------------------------------------------------------------- huella
+
+function huellaActiva() {
+  return localStorage.getItem('huella') !== 'no';
+}
+
+let desbloqueada = false;
+let ocultaDesde = 0;
+
+/** Pide la huella (o el PIN del celular). Sin huella activada, deja pasar. */
+async function verificarHuella(motivo) {
+  if (!huellaActiva()) return true;
+  try {
+    await invoke('plugin:biometric|authenticate', {
+      reason: motivo,
+      allowDeviceCredential: true,
+      title: 'PandaColmena',
+      cancelTitle: 'Cancelar',
+    });
+    return true;
+  } catch (e) {
+    avisar('No se verificó la huella.');
+    return false;
+  }
+}
+
+async function desbloquear() {
+  if (await verificarHuella('Desbloquear PandaColmena')) {
+    desbloqueada = true;
+    $('#bloqueo').classList.add('oculto');
+  }
+}
+function bloquear() {
+  if (!huellaActiva()) return;
+  desbloqueada = false;
+  $('#bloqueo').classList.remove('oculto');
+  desbloquear();
+}
+$('#btn-desbloquear').onclick = desbloquear;
+// Al volver a la app después de más de 2 minutos, se vuelve a bloquear.
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) ocultaDesde = Date.now();
+  else if (ocultaDesde && Date.now() - ocultaDesde > 120000) bloquear();
+});
+
+// ---------------------------------------------------------------- avisos con botones
+
+// Aprobar / Siempre / Rechazar desde el aviso de Android: abre la app, pide la huella y responde.
+listen('pc-accion', ({ payload: { accion, extra } }) => {
+  if (!['aprobar', 'siempre', 'rechazar'].includes(accion) || !extra) return;
+  const m = Number(extra.m);
+  const id = Number(extra.id);
+  setTimeout(() => responder(m, id, accion), 300);
+});
+
+// ---------------------------------------------------------------- historial, pendientes, uso
+
+let historial = [];
+let pendientes = [];
+const uso = [];
+
+function fecha(t) {
+  const d = new Date(t * 1000);
+  const hoy = new Date();
+  const hora = d.toLocaleTimeString('es', { hour: '2-digit', minute: '2-digit' });
+  if (d.toDateString() === hoy.toDateString()) return `hoy ${hora}`;
+  return `${d.toLocaleDateString('es', { day: 'numeric', month: 'short' })} ${hora}`;
+}
+
+function abrirDialogo(id) {
+  $(id).showModal();
+}
+document.querySelectorAll('.cerrar-dlg').forEach((b) => { b.onclick = () => b.closest('dialog').close(); });
+
+$('#btn-historial').onclick = () => {
+  historial = equipos.map(() => null);
+  dibujarHistorial();
+  equipos.forEach((_, m) => enviar(m, { m: 'historial' }));
+  abrirDialogo('#dlg-historial');
+};
+
+function dibujarHistorial() {
+  const c = $('#historial');
+  c.replaceChildren();
+  equipos.forEach((eq, m) => {
+    c.append(el('div', 'grupo', eq.nombre.toUpperCase()));
+    const l = historial[m];
+    if (l === null || l === undefined) {
+      c.append(el('div', 'vacio', conexion[m]?.estado === 'conectada' ? 'Cargando…' : 'Sin conexión'));
+      return;
+    }
+    if (!l.length) c.append(el('div', 'vacio', 'Sin conversaciones'));
+    for (const s of l) {
+      const it = el('div', 'item');
+      it.append(el('div', 't', s.titulo || '(sin título)'));
+      it.append(el('div', 's', `${TIPOS[s.herramienta] || s.herramienta} · ${fecha(s.fecha)} · ${corto(s.carpeta)}`));
+      const fila = el('div', 'fila');
+      const b = el('button', 'principal', 'Reanudar');
+      b.onclick = () => {
+        enviar(m, { m: 'crear', tipo: s.herramienta, carpeta: s.carpeta, nombre: s.titulo.slice(0, 40) || null,
+          modelo: null, tarea: null, reanudar: s.id, esfuerzo: null });
+        $('#dlg-historial').close();
+        avisar(`Reanudando «${s.titulo.slice(0, 40)}» en ${eq.nombre}…`);
+      };
+      fila.append(b);
+      it.append(fila);
+      c.append(it);
+    }
+  });
+}
+
+// Los pendientes de mem están sincronizados entre equipos: se piden al primero conectado.
+function equipoConectado() {
+  const m = conexion.findIndex((c) => c && c.estado === 'conectada');
+  return m < 0 ? null : m;
+}
+$('#btn-pendientes').onclick = () => {
+  const m = equipoConectado();
+  $('#pendientes').replaceChildren(el('div', 'vacio', m === null ? 'Sin conexión' : 'Cargando…'));
+  if (m !== null) enviar(m, { m: 'pendientes' });
+  abrirDialogo('#dlg-pendientes');
+};
+function dibujarPendientes(m) {
+  const c = $('#pendientes');
+  c.replaceChildren();
+  if (!pendientes.length) c.append(el('div', 'vacio', 'No hay pendientes.'));
+  for (const p of pendientes) {
+    const it = el('div', 'item');
+    it.append(el('div', 't', p.titulo));
+    it.append(el('div', 's', [p.prioridad, p.vence ? `vence ${p.vence}` : '', p.estado === 'en_progreso' ? 'en progreso' : ''].filter(Boolean).join(' · ')));
+    const fila = el('div', 'fila');
+    const agente = el('button', 'principal', 'Hacer con un agente');
+    agente.onclick = () => {
+      $('#dlg-pendientes').close();
+      abrirNuevo(p.titulo, m);
+    };
+    const hecho = el('button', '', '✓ Hecho');
+    hecho.onclick = () => {
+      if (!confirm(`¿Marcar como hecho «${p.titulo}»?`)) return;
+      enviar(m, { m: 'pendientehecho', id: p.id });
+      pendientes = pendientes.filter((x) => x.id !== p.id);
+      dibujarPendientes(m);
+    };
+    fila.append(agente, hecho);
+    it.append(fila);
+    c.append(it);
+  }
+}
+
+$('#btn-uso').onclick = () => {
+  uso.length = 0;
+  $('#uso').replaceChildren(el('div', 'vacio', 'Cargando…'));
+  equipos.forEach((_, m) => enviar(m, { m: 'uso' }));
+  abrirDialogo('#dlg-uso');
+};
+
+function color(p) {
+  return p < 60 ? 'var(--verde)' : p < 85 ? 'var(--ambar)' : 'var(--rojo)';
+}
+
+/** Gráfico SVG de los últimos 7 días: límite de 5 h y de 7 días de Claude. */
+function grafico(muestras) {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('viewBox', '0 0 700 160');
+  svg.setAttribute('preserveAspectRatio', 'none');
+  svg.classList.add('grafico');
+  const ahora = Date.now() / 1000;
+  const desde = ahora - 7 * 86400;
+  const x = (t) => ((t - desde) / (ahora - desde)) * 700;
+  const y = (p) => 150 - (Math.min(100, Math.max(0, p)) / 100) * 140;
+  for (const p of [0, 50, 100]) {
+    const l = document.createElementNS(ns, 'line');
+    l.setAttribute('x1', 0); l.setAttribute('x2', 700); l.setAttribute('y1', y(p)); l.setAttribute('y2', y(p));
+    l.setAttribute('stroke', '#262626'); l.setAttribute('stroke-width', 1);
+    svg.append(l);
+  }
+  for (const [campo, col] of [['siete_d', '#bb9af7'], ['cinco_h', '#f5b82e']]) {
+    const pts = muestras.filter((s) => s[campo] != null).map((s) => `${x(s.t).toFixed(1)},${y(s[campo]).toFixed(1)}`);
+    if (pts.length < 2) continue;
+    const pl = document.createElementNS(ns, 'polyline');
+    pl.setAttribute('points', pts.join(' '));
+    pl.setAttribute('fill', 'none'); pl.setAttribute('stroke', col); pl.setAttribute('stroke-width', 2.5);
+    pl.setAttribute('vector-effect', 'non-scaling-stroke');
+    svg.append(pl);
+  }
+  return svg;
+}
+
+function dibujarUso() {
+  const c = $('#uso');
+  c.replaceChildren();
+  // Los límites de Claude son de la cuenta: se juntan las muestras de todos los equipos.
+  const muestras = uso.filter(Boolean).flatMap((u) => u.muestras).sort((a, b) => a.t - b.t);
+  const ultima = muestras[muestras.length - 1];
+  c.append(el('div', 'grupo', 'CLAUDE'));
+  if (!ultima) {
+    c.append(el('div', 'vacio', 'Todavía no hay datos: se anotan mientras usas Claude con PandaColmena.'));
+  } else {
+    const ahora = Date.now() / 1000;
+    for (const [campo, nombre, renueva] of [['cinco_h', 'Límite de 5 horas', 'cinco_h_renueva'], ['siete_d', 'Límite de 7 días', 'siete_d_renueva']]) {
+      let p = ultima[campo];
+      if (p == null) continue;
+      if (ultima[renueva] && ultima[renueva] <= ahora) p = 0;
+      const it = el('div', 'item');
+      it.append(el('div', 't', `${nombre}: ${Math.round(p)} %`));
+      const b = el('div', 'barra-uso');
+      const r = el('div');
+      r.style.width = `${Math.min(100, p)}%`;
+      r.style.background = color(p);
+      b.append(r);
+      it.append(b);
+      if (ultima[renueva] && ultima[renueva] > ahora) it.append(el('div', 's', `Se renueva ${fecha(ultima[renueva])}`));
+      c.append(it);
+    }
+    const g = el('div', 'item');
+    g.append(el('div', 't', 'Últimos 7 días'));
+    g.append(grafico(muestras));
+    const ley = el('div', 'leyenda');
+    ley.innerHTML = '<span><b style="background:#f5b82e"></b>5 horas</span><span><b style="background:#bb9af7"></b>7 días</span>';
+    g.append(ley);
+    c.append(g);
+  }
+  c.append(el('div', 'grupo', 'OPENCODE'));
+  uso.forEach((u, m) => {
+    if (!u || !u.opencode || !u.opencode.disponible) return;
+    const o = u.opencode;
+    const it = el('div', 'item');
+    it.append(el('div', 't', equipos[m].nombre));
+    it.append(el('div', 's', `Hoy US$ ${o.hoy.toFixed(2)} · 7 días US$ ${o.semana.toFixed(2)} · 30 días US$ ${o.mes.toFixed(2)}`));
+    c.append(it);
+  });
+}
+
+// ---------------------------------------------------------------- adjuntar
+
+$('#btn-adjuntar').onclick = () => {
+  if (!actual) return;
+  $('#archivo').value = '';
+  $('#archivo').click();
+};
+
+/** Las fotos se achican (máx. 1800 px, JPEG) para que lleguen rápido; el resto va tal cual. */
+async function prepararArchivo(f) {
+  if (f.type.startsWith('image/') && f.type !== 'image/gif') {
+    const img = await createImageBitmap(f);
+    const k = Math.min(1, 1800 / Math.max(img.width, img.height));
+    const cv = document.createElement('canvas');
+    cv.width = Math.round(img.width * k);
+    cv.height = Math.round(img.height * k);
+    cv.getContext('2d').drawImage(img, 0, 0, cv.width, cv.height);
+    const blob = await new Promise((r) => cv.toBlob(r, 'image/jpeg', 0.85));
+    return { nombre: f.name.replace(/\.[^.]+$/, '') + '.jpg', blob };
+  }
+  return { nombre: f.name, blob: f };
+}
+
+$('#archivo').onchange = async () => {
+  const f = $('#archivo').files[0];
+  if (!f || !actual) return;
+  const { nombre, blob } = await prepararArchivo(f);
+  if (blob.size > 5 * 1024 * 1024) {
+    avisar('El archivo es muy grande (máximo 5 MB).');
+    return;
+  }
+  const datos = await new Promise((r) => {
+    const fr = new FileReader();
+    fr.onload = () => r(String(fr.result).split(',')[1] || '');
+    fr.readAsDataURL(blob);
+  });
+  avisar(`Enviando ${nombre}…`);
+  enviar(actual.m, { m: 'archivo', id: actual.id, nombre, datos });
+};
 
 // ---------------------------------------------------------------- eventos del núcleo
 
@@ -575,6 +858,26 @@ function mensaje(m, msg) {
       break;
     case 'error':
       avisar(`${equipos[m].nombre}: ${msg.texto}`, 7000);
+      break;
+    case 'historial':
+      historial[m] = msg.sesiones;
+      dibujarHistorial();
+      break;
+    case 'pendientes':
+      pendientes = msg.lista;
+      dibujarPendientes(m);
+      break;
+    case 'uso':
+      uso[m] = msg;
+      dibujarUso();
+      break;
+    case 'archivoguardado':
+      if (actual && actual.m === m && actual.id === msg.id) {
+        const t = $('#texto');
+        t.value = (t.value ? t.value.trimEnd() + ' ' : '') + msg.ruta + ' ';
+        t.focus();
+        avisar('Archivo listo: su ruta quedó en tu mensaje.');
+      }
       break;
     case 'enrutado':
       avisar(`Enrutador (${equipos[m].nombre}): ${msg.explicacion}`, 8000);
@@ -642,6 +945,7 @@ function conectar() {
 invoke('visible', { v: true });
 history.replaceState({}, '');
 conectar();
+if (huellaActiva()) bloquear();
 // Primera vez (o equipos sin usuario): se abre la configuración.
 if (!equipos.length || equipos.some((e) => !e.usuario)) $('#btn-ajustes').click();
 // Al abrir una terminal se agrega un paso al historial, así «atrás» de Android vuelve a la lista.

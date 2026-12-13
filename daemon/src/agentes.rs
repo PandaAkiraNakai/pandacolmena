@@ -484,6 +484,35 @@ pub fn manejar(daemon: &Compartido, conexion: u64, msg: Cliente) {
             });
         }
         Cliente::ApagarLocales => crate::locales::apagar(daemon),
+        Cliente::Historial => {
+            let d = daemon.clone();
+            thread::spawn(move || {
+                let t = proto::trama_json(&Servidor::Historial { sesiones: crate::extras::historial() });
+                d.lock().unwrap().enviar(conexion, t);
+            });
+        }
+        Cliente::Uso => {
+            let d = daemon.clone();
+            thread::spawn(move || {
+                let t = proto::trama_json(&Servidor::Uso {
+                    muestras: crate::extras::muestras_uso(),
+                    opencode: crate::extras::gasto_opencode(),
+                });
+                d.lock().unwrap().enviar(conexion, t);
+            });
+        }
+        Cliente::Archivo { id, nombre, datos } => {
+            let carpeta = daemon.lock().unwrap().agentes.get(&id).map(|a| a.info.carpeta.clone());
+            let r = match carpeta {
+                Some(c) => crate::extras::guardar_adjunto(&c, &nombre, &datos),
+                None => Err("el agente ya no existe".into()),
+            };
+            let msg = match r {
+                Ok(ruta) => Servidor::ArchivoGuardado { id, ruta },
+                Err(e) => Servidor::Error { texto: format!("no se pudo guardar el archivo: {e}") },
+            };
+            daemon.lock().unwrap().enviar(conexion, proto::trama_json(&msg));
+        }
         Cliente::Conversacion { id } => crate::conversacion::suscribir(daemon, conexion, id),
         Cliente::SoltarConversacion { id } => crate::conversacion::soltar(daemon, conexion, id),
         Cliente::Modelos => {
@@ -1110,6 +1139,9 @@ fn aplicar_statusline(d: &mut Daemon, id: u32, v: &Value) -> bool {
         siete_d_renueva: uso.siete_d_renueva.or(previo.siete_d_renueva),
         ..uso
     });
+    if let Some(u) = &a.info.uso {
+        crate::extras::registrar_uso(u);
+    }
     if let Some(m) = v.pointer("/model/display_name").or(v.pointer("/model/id")).and_then(Value::as_str) {
         a.info.modelo = Some(m.to_string());
     }
@@ -1239,7 +1271,7 @@ fn carpeta_proyecto(carpeta: &str) -> String {
 }
 
 /// Título de una conversación guardada: el último título puesto, o el primer mensaje.
-fn titulo_sesion(ruta: &std::path::Path) -> String {
+pub fn titulo_sesion(ruta: &std::path::Path) -> String {
     use std::io::BufRead;
     let Ok(f) = std::fs::File::open(ruta) else { return String::new() };
     let mut primero = String::new();

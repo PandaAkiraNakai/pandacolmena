@@ -136,6 +136,39 @@ pub struct Detalles {
     pub sesiones: Vec<SesionReciente>,
 }
 
+/// Una conversación guardada en un equipo (historial del celular), para reanudarla.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SesionGuardada {
+    /// Claude u OpenCode.
+    pub herramienta: Tipo,
+    pub id: String,
+    pub titulo: String,
+    pub carpeta: String,
+    /// Segundos Unix de la última vez que se usó.
+    pub fecha: u64,
+}
+
+/// Cómo iban los límites de Claude en un momento (para el gráfico de uso).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MuestraUso {
+    pub t: u64,
+    pub cinco_h: Option<f64>,
+    pub siete_d: Option<f64>,
+    #[serde(default)]
+    pub cinco_h_renueva: Option<u64>,
+    #[serde(default)]
+    pub siete_d_renueva: Option<u64>,
+}
+
+/// Gasto en OpenCode (USD) según el costo de sus sesiones.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct GastoOpenCode {
+    pub disponible: bool,
+    pub hoy: f64,
+    pub semana: f64,
+    pub mes: f64,
+}
+
 /// Un mensaje de la conversación de un agente (vista de chat del celular).
 /// `rol`: usuario, asistente o herramienta.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -239,6 +272,12 @@ pub enum Cliente {
     /// Recibir la conversación del agente como mensajes (chat del celular), y dejar de recibirla.
     Conversacion { id: u32 },
     SoltarConversacion { id: u32 },
+    /// Conversaciones recientes del equipo (responde `Historial`).
+    Historial,
+    /// Un archivo para el agente (base64): se guarda en su carpeta (responde `ArchivoGuardado`).
+    Archivo { id: u32, nombre: String, datos: String },
+    /// Límites de Claude en el tiempo y gasto de OpenCode (responde `Uso`).
+    Uso,
     /// Modelos de OpenCode disponibles en el equipo (responde `Modelos`).
     Modelos,
     /// Crea un agente eligiendo el modelo con el enrutador del equipo (para el celular).
@@ -267,6 +306,9 @@ pub enum Servidor {
     /// Lo que muestra ahora la terminal del agente, cuando te pide algo ahí (confirmación,
     /// permiso, menú). Vacío = ya no pide nada. Va a quien recibe la conversación (el chat).
     Pantalla { id: u32, texto: String },
+    Historial { sesiones: Vec<SesionGuardada> },
+    ArchivoGuardado { id: u32, ruta: String },
+    Uso { muestras: Vec<MuestraUso>, opencode: GastoOpenCode },
     /// La terminal de un agente cambió de tamaño (otra pantalla la tomó: la app y el celular
     /// pueden mirar el mismo agente). Quien la mira con otro tamaño se adapta sin romperse.
     Tamano { id: u32, cols: u16, filas: u16 },

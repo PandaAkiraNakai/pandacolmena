@@ -73,6 +73,11 @@ fn get(ruta: &str) -> Result<Value, String> {
     serde_json::from_str(&txt).map_err(|e| e.to_string())
 }
 
+/// Todas las sesiones de OpenCode de este equipo.
+pub fn sesiones() -> Result<Value, String> {
+    get("/api/session")
+}
+
 /// Ids de los permisos que esperan respuesta en una sesión.
 pub fn permisos_pendientes(sesion: &str) -> Vec<String> {
     let Ok(v) = get(&format!("/api/session/{sesion}/permission")) else { return Vec::new() };
