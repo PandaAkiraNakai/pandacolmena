@@ -5,7 +5,7 @@
 //! que cambió: `Servidor::Conversacion { desde, mensajes }` = reemplaza desde ese índice.
 
 use crate::Compartido;
-use pandacolmena_proto::{self as proto, Mensaje, Servidor, Tipo};
+use pandacolmena_proto::{self as proto, Estado, Mensaje, Servidor, Tipo};
 use serde_json::Value;
 use std::io::{Read, Seek, SeekFrom};
 use std::thread;
@@ -20,6 +20,7 @@ pub fn suscribir(daemon: &Compartido, conexion: u64, id: u32) {
     let d = daemon.clone();
     thread::spawn(move || {
         let mut enviados: Vec<Mensaje> = Vec::new();
+        let mut pantalla_enviada = String::new();
         let mut claude = LectorClaude::default();
         loop {
             let info = {
@@ -27,9 +28,15 @@ pub fn suscribir(daemon: &Compartido, conexion: u64, id: u32) {
                 if !g.conversaciones.contains(&(conexion, id)) || !g.conectada(conexion) {
                     return;
                 }
-                g.agentes.get(&id).map(|a| (a.info.tipo, a.info.sesion.clone(), g.transcripcion_de(id)))
+                g.agentes.get(&id).map(|a| {
+                    // La pantalla solo cuando el agente pide algo en su terminal (o recién arranca:
+                    // Claude pregunta si confías en la carpeta antes de empezar).
+                    let pide = matches!(a.info.estado, Estado::Iniciando | Estado::Permiso | Estado::Pregunta);
+                    let pantalla = if pide { g.pantalla_de(id).unwrap_or_default() } else { String::new() };
+                    (a.info.tipo, a.info.sesion.clone(), g.transcripcion_de(id), pantalla)
+                })
             };
-            let Some((tipo, sesion, ruta)) = info else {
+            let Some((tipo, sesion, ruta, pantalla)) = info else {
                 d.lock().unwrap().conversaciones.remove(&(conexion, id));
                 return;
             };
@@ -45,7 +52,12 @@ pub fn suscribir(daemon: &Compartido, conexion: u64, id: u32) {
                 d.lock().unwrap().enviar(conexion, t);
                 enviados = mensajes;
             }
-            thread::sleep(Duration::from_millis(1000));
+            if pantalla != pantalla_enviada {
+                let t = proto::trama_json(&Servidor::Pantalla { id, texto: pantalla.clone() });
+                d.lock().unwrap().enviar(conexion, t);
+                pantalla_enviada = pantalla;
+            }
+            thread::sleep(Duration::from_millis(700));
         }
     });
 }

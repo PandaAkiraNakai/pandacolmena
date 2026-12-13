@@ -264,6 +264,9 @@ pub enum Servidor {
     Locales { modelos: Vec<String> },
     /// Mensajes de la conversación de un agente: reemplazan los que había desde el índice `desde`.
     Conversacion { id: u32, desde: usize, mensajes: Vec<Mensaje> },
+    /// Lo que muestra ahora la terminal del agente, cuando te pide algo ahí (confirmación,
+    /// permiso, menú). Vacío = ya no pide nada. Va a quien recibe la conversación (el chat).
+    Pantalla { id: u32, texto: String },
     /// La terminal de un agente cambió de tamaño (otra pantalla la tomó: la app y el celular
     /// pueden mirar el mismo agente). Quien la mira con otro tamaño se adapta sin romperse.
     Tamano { id: u32, cols: u16, filas: u16 },

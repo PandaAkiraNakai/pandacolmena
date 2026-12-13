@@ -13,7 +13,7 @@ const MODELOS_HACKIA = ['sec', 'general', 'coder', 'vision', 'auto'];
 const TECLAS = {
   esc: '\x1b', tab: '\t', stab: '\x1b[Z', ctrlc: '\x03', enter: '\r',
   arriba: '\x1b[A', abajo: '\x1b[B', der: '\x1b[C', izq: '\x1b[D',
-  repag: '\x1b[5~', avpag: '\x1b[6~',
+  repag: '\x1b[5~', avpag: '\x1b[6~', uno: '1', dos: '2', tres: '3',
 };
 const ESTADOS = {
   iniciando: ['Iniciando', 'iniciando'], trabajando: ['Trabajando', 'trabajando'],
@@ -285,6 +285,7 @@ function ponerModo(nuevo) {
   if (!actual) return;
   const { m, id } = actual;
   modo = nuevo;
+  $('#pantalla').classList.add('oculto');
   $('#chat').classList.toggle('oculto', modo !== 'chat');
   $('#term').classList.toggle('oculto', modo === 'chat');
   $('#btn-modo').textContent = modo === 'chat' ? '⌨' : '💬';
@@ -587,6 +588,14 @@ function mensaje(m, msg) {
       break;
     case 'carpetas':
       alCarpetas(m, msg.ruta, msg.hijas);
+      break;
+    case 'pantalla':
+      if (actual && actual.m === m && actual.id === msg.id && modo === 'chat') {
+        $('#pantalla').classList.toggle('oculto', !msg.texto);
+        $('#pantalla-txt').textContent = msg.texto;
+        const p = $('#pantalla-txt');
+        p.scrollTop = p.scrollHeight;
+      }
       break;
     case 'conversacion':
       if (actual && actual.m === m && actual.id === msg.id && modo === 'chat') conversacionRecibida(msg.desde, msg.mensajes);

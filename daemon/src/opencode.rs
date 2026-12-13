@@ -73,6 +73,13 @@ fn get(ruta: &str) -> Result<Value, String> {
     serde_json::from_str(&txt).map_err(|e| e.to_string())
 }
 
+/// Ids de los permisos que esperan respuesta en una sesión.
+pub fn permisos_pendientes(sesion: &str) -> Vec<String> {
+    let Ok(v) = get(&format!("/api/session/{sesion}/permission")) else { return Vec::new() };
+    let lista = v.get("data").and_then(Value::as_array).or_else(|| v.as_array()).cloned().unwrap_or_default();
+    lista.iter().filter_map(|p| p.get("id").and_then(Value::as_str).map(str::to_string)).collect()
+}
+
 /// Mensajes de una sesión (del más nuevo al más antiguo).
 pub fn mensajes(sesion: &str) -> Result<Value, String> {
     get(&format!("/api/session/{sesion}/message"))

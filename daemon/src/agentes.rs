@@ -31,6 +31,8 @@ pub struct Vivo {
     vistas: HashMap<u64, Vista>,
     /// Se pidió detenerlo: al terminar, sale de la lista.
     quitar_al_salir: bool,
+    /// Copia en texto de la pantalla de su terminal (para mostrarla en el chat del celular).
+    pantalla: Option<vt100::Parser>,
     /// Se está reanudando (estaba guardado): lo que se escriba espera en `pendiente`.
     despertando: bool,
     pendiente: Vec<u8>,
@@ -170,6 +172,11 @@ impl Daemon {
         if let Some(m) = a.master.as_ref() {
             let _ = m.resize(tam(t.0, t.1));
         }
+        if let Some(p) = a.pantalla.as_mut() {
+            if let (Some(f), Some(c)) = (std::num::NonZeroU16::new(t.1), std::num::NonZeroU16::new(t.0)) {
+                p.screen_mut().set_size(f, c);
+            }
+        }
         a.tamano = t;
         let trama = proto::trama_json(&Servidor::Tamano { id, cols: t.0, filas: t.1 });
         let subs: Vec<u64> = a.suscriptores.iter().copied().collect();
@@ -279,6 +286,7 @@ impl Daemon {
             Vivo {
                 info,
                 escritor: None,
+                pantalla: None,
                 master: None,
                 hijo: None,
                 historial: VecDeque::new(),
@@ -777,6 +785,9 @@ fn crear_en(
             Vivo {
                 info,
                 escritor: Some(escritor),
+                pantalla: std::num::NonZeroU16::new(36)
+                    .zip(std::num::NonZeroU16::new(120))
+                    .map(|(f, c)| vt100::Parser::new(f, c, 0)),
                 master: Some(par.master),
                 hijo: Some(hijo),
                 historial: VecDeque::with_capacity(64 * 1024),
@@ -835,6 +846,9 @@ fn crear_en(
                     let mut g = d.lock().unwrap();
                     let Some(a) = g.agentes.get_mut(&id) else { break };
                     a.historial.extend(&buf[..n]);
+                    if let Some(p) = a.pantalla.as_mut() {
+                        p.process(&buf[..n]);
+                    }
                     let sobra = a.historial.len().saturating_sub(HISTORIAL);
                     if sobra > 0 {
                         a.historial.drain(..sobra);
@@ -879,22 +893,36 @@ fn responder(daemon: &Compartido, id: u32, aprobar: bool, siempre: bool) {
         (a.info.tipo, a.info.sesion.clone(), a.info.permiso.clone())
     };
     match tipo {
-        // Claude Code: el diálogo está en su terminal; la opción marcada es "Sí".
+        // Claude Code: el diálogo está en su terminal; la opción marcada es «Sí» y la segunda,
+        // «Sí, y no volver a preguntar».
         Tipo::Claude => {
             let mut d = daemon.lock().unwrap();
-            d.escribir(id, if aprobar { b"\r" } else { b"\x1b" });
+            let teclas: &[u8] = if !aprobar { b"\x1b" } else if siempre { b"\x1b[B\r" } else { b"\r" };
+            d.escribir(id, teclas);
             d.cambiar_estado(id, Estado::Trabajando);
             d.difundir();
         }
         Tipo::OpenCode => {
-            let (Some(s), Some(p)) = (sesion, permiso) else { return };
-            let Some(pid) = p.id else { return };
-            let s = p.sesion.unwrap_or(s);
             let decision = if !aprobar { "reject" } else if siempre { "always" } else { "once" };
             let d = daemon.clone();
             thread::spawn(move || {
-                if let Err(e) = opencode::responder(&s, &pid, decision) {
-                    d.lock().unwrap().avisar(id, "No se pudo responder el permiso".into(), e);
+                // El pedido que se conoce; si no hay (otro evento lo borró), se le pregunta a
+                // OpenCode cuáles esperan respuesta en la sesión.
+                let s = permiso.as_ref().and_then(|p| p.sesion.clone()).or(sesion);
+                let Some(s) = s else { return };
+                let mut ids: Vec<String> = permiso.and_then(|p| p.id).into_iter().collect();
+                if ids.is_empty() {
+                    ids = opencode::permisos_pendientes(&s);
+                }
+                if ids.is_empty() {
+                    d.lock().unwrap().avisar(id, "No hay ningún permiso pendiente".into(), "OpenCode no tiene pedidos esperando respuesta en esta sesión".into());
+                    return;
+                }
+                for pid in ids {
+                    if let Err(e) = opencode::responder(&s, &pid, decision) {
+                        eprintln!("pandacolmenad: no se pudo responder el permiso {pid} de {s}: {e}");
+                        d.lock().unwrap().avisar(id, "No se pudo responder el permiso".into(), e);
+                    }
                 }
             });
         }
@@ -1399,6 +1427,7 @@ pub fn restaurar(d: &mut Daemon) {
             Vivo {
                 info,
                 escritor: None,
+                pantalla: None,
                 master: None,
                 hijo: None,
                 historial: VecDeque::new(),
@@ -1509,5 +1538,17 @@ pub fn datos(daemon: &Compartido, conexion: u64, id: u32, bytes: &[u8]) {
                 d.lock().unwrap().enviar(conexion, proto::trama_json(&Servidor::Error { texto: format!("no se pudo reanudar: {e}") }));
             }
         });
+    }
+}
+
+impl Daemon {
+    /// Lo que muestra ahora la terminal del agente, sin espacios sobrantes.
+    pub fn pantalla_de(&self, id: u32) -> Option<String> {
+        let a = self.agentes.get(&id)?;
+        let texto = a.pantalla.as_ref()?.screen().contents();
+        let lineas: Vec<&str> = texto.lines().map(str::trim_end).collect();
+        let ini = lineas.iter().position(|l| !l.is_empty()).unwrap_or(0);
+        let fin = lineas.iter().rposition(|l| !l.is_empty()).map_or(0, |i| i + 1);
+        Some(lineas.get(ini..fin).unwrap_or(&[]).join("\n"))
     }
 }
