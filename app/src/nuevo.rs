@@ -2,7 +2,6 @@
 
 use crate::App;
 use adw::prelude::*;
-use gtk::glib;
 use pandacolmena_proto::{Cliente, Tipo};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -226,52 +225,19 @@ pub fn dialogo(estado: &Rc<RefCell<App>>) {
                 tarea.grab_focus();
                 return;
             };
-            boton.set_sensitive(false);
-            boton.set_label("Eligiendo…");
-            let (e, d, carpeta, nombre) = (e.clone(), d.clone(), elegida.borrow().clone(), texto(&nombre));
-            glib::spawn_future_local(async move {
-                let cfg = crate::enrutador::configuracion();
-                let (cfg2, t2) = (cfg.clone(), t.clone());
-                let r = gtk::gio::spawn_blocking(move || crate::enrutador::clasificar(&cfg2, &t2))
-                    .await
-                    .unwrap_or_else(|_| Err("el clasificador se cayó".into()));
-                let uso = crate::enrutador::uso_claude(&e.borrow().agentes);
-                let (dec, aviso) = match r {
-                    Ok((cat, motivo)) => {
-                        let dec = crate::enrutador::decidir(&cfg, &cat, &motivo, uso);
-                        let aviso = format!("Enrutador: {}", dec.explicacion);
-                        (dec, aviso)
-                    }
-                    Err(err) => {
-                        // Sin clasificación: lo seguro es Claude con su modelo por defecto.
-                        let dec = crate::enrutador::Decision {
-                            tipo: Tipo::Claude,
-                            modelo: None,
-                            esfuerzo: None,
-                            explicacion: String::new(),
-                        };
-                        (dec, format!("Enrutador: {err}; se usa Claude por defecto"))
-                    }
-                };
-                let msg = Cliente::Crear {
-                    tipo: dec.tipo,
-                    carpeta,
-                    nombre,
-                    modelo: dec.modelo,
-                    tarea: Some(t),
-                    reanudar: None,
-                    esfuerzo: dec.esfuerzo,
-                };
-                let a = e.borrow();
-                if let Some(enl) = a.enlaces.get(m) {
-                    enl.enviar(&msg);
-                }
-                let toast = adw::Toast::new(&aviso);
-                toast.set_timeout(8);
-                a.ui.toasts.add_toast(toast);
-                drop(a);
-                d.close();
-            });
+            // El enrutador corre en el equipo elegido (su opencode y su configuración); el diálogo
+            // se cierra al tiro y el aviso de lo que eligió llega después.
+            let uso = crate::enrutador::uso_claude(&e.borrow().agentes);
+            let msg = Cliente::CrearAuto { carpeta: elegida.borrow().clone(), nombre: texto(&nombre), tarea: t, uso };
+            let a = e.borrow();
+            if let Some(enl) = a.enlaces.get(m) {
+                enl.enviar(&msg);
+            }
+            let toast = adw::Toast::new("Eligiendo el modelo…");
+            a.ui.toasts.add_toast(toast);
+            drop(a);
+            let _ = boton;
+            d.close();
             return;
         }
         let t = TIPOS[tipo.selected() as usize].0;

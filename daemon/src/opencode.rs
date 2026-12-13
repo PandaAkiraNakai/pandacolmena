@@ -130,8 +130,9 @@ fn info(sesion: &str) -> InfoSesion {
     if let Some(i) = cache().lock().unwrap().get(sesion) {
         return i.clone();
     }
-    let i = get(&format!("/api/session/{sesion}"))
-        .ok()
+    // Un error de la API no se guarda: se vuelve a preguntar la próxima vez.
+    let Ok(v) = get(&format!("/api/session/{sesion}")) else { return InfoSesion::default() };
+    let i = Some(v)
         .map(|v| {
             let s = v.get("data").unwrap_or(&v);
             InfoSesion {
@@ -145,10 +146,87 @@ fn info(sesion: &str) -> InfoSesion {
     i
 }
 
+/// Sesiones sin dueño que ya se revisaron (para no consultar la API en cada evento).
+fn revisadas() -> &'static Mutex<HashMap<String, std::time::Instant>> {
+    static R: std::sync::OnceLock<Mutex<HashMap<String, std::time::Instant>>> = std::sync::OnceLock::new();
+    R.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// La lista de una respuesta de la API (viene en `data` o como arreglo directo).
+pub fn lista(v: &Value) -> Vec<Value> {
+    v.get("data").and_then(Value::as_array).or_else(|| v.as_array()).cloned().unwrap_or_default()
+}
+
+/// La interfaz de OpenCode a veces abre una sesión nueva en vez de usar la que creó PandaColmena
+/// (que queda vacía). Si la del agente sigue vacía, adopta la sesión principal más reciente que
+/// OpenCode abrió en su carpeta después de lanzarlo y que no es de otro agente.
+pub fn adoptar(daemon: &Compartido, id: u32) -> bool {
+    // Solo agentes que lanzó este daemon (de uno restaurado no se sabe qué sesión abrió).
+    let (sesion, carpeta, lanzado) = {
+        let d = daemon.lock().unwrap();
+        let Some(a) = d.agentes.get(&id) else { return false };
+        if a.info.tipo != pandacolmena_proto::Tipo::OpenCode || a.info.externo {
+            return false;
+        }
+        let Some(l) = a.lanzado else { return false };
+        (a.info.sesion.clone(), a.info.carpeta.clone(), l)
+    };
+    if let Some(s) = &sesion {
+        let vacia = mensajes(s).map(|v| lista(&v).is_empty()).unwrap_or(false);
+        if !vacia {
+            return false;
+        }
+    }
+    let Ok(v) = get("/api/session") else { return false };
+    let todas = lista(&v);
+    let candidata = todas
+        .iter()
+        .filter(|s| s.get("parentID").and_then(Value::as_str).is_none())
+        .filter(|s| s.pointer("/location/directory").and_then(Value::as_str) == Some(carpeta.as_str()))
+        .filter(|s| s.pointer("/time/created").and_then(Value::as_u64).unwrap_or(0) + 5000 >= lanzado * 1000)
+        .filter_map(|s| s.get("id").and_then(Value::as_str).map(|i| (i.to_string(), s.pointer("/time/updated").and_then(Value::as_u64).unwrap_or(0))))
+        .filter(|(i, _)| Some(i) != sesion.as_ref())
+        .filter(|(i, _)| daemon.lock().unwrap().agente_de_sesion(i).is_none())
+        .filter(|(i, _)| mensajes(i).map(|v| !lista(&v).is_empty()).unwrap_or(false))
+        .max_by_key(|(_, t)| *t);
+    let Some((nueva, _)) = candidata else { return false };
+    let mut d = daemon.lock().unwrap();
+    if let Some(a) = d.info_mut(id) {
+        eprintln!("pandacolmenad: el agente {id} sigue la sesión {nueva} (la suya estaba vacía)");
+        a.sesion = Some(nueva);
+    }
+    d.difundir();
+    true
+}
+
 /// Agente de PandaColmena dueño de la sesión: `(id, es_la_raíz)`.
 fn duenio(daemon: &Compartido, sesion: &str) -> Option<(u32, bool)> {
     if let Some(id) = daemon.lock().unwrap().agente_de_sesion(sesion) {
         return Some((id, true));
+    }
+    // Sesión principal sin dueño: puede ser la que abrió la interfaz de un agente en vez de la suya.
+    let reciente = revisadas().lock().unwrap().get(sesion).is_some_and(|t| t.elapsed() < Duration::from_secs(30));
+    if info(sesion).padre.is_none() && !reciente {
+        revisadas().lock().unwrap().insert(sesion.to_string(), std::time::Instant::now());
+        // El lanzado más recientemente primero (el más probable dueño de una sesión nueva).
+        let mut candidatos: Vec<(u64, u32)> = {
+            let d = daemon.lock().unwrap();
+            d.agentes
+                .values()
+                .filter(|a| a.info.tipo == pandacolmena_proto::Tipo::OpenCode && !a.info.externo)
+                .filter_map(|a| a.lanzado.map(|l| (l, a.info.id)))
+                .collect()
+        };
+        candidatos.sort_by(|a, b| b.cmp(a));
+        let candidatos: Vec<u32> = candidatos.into_iter().map(|(_, i)| i).collect();
+        for id in candidatos {
+            if adoptar(daemon, id) {
+                if let Some(id) = daemon.lock().unwrap().agente_de_sesion(sesion) {
+                    return Some((id, true));
+                }
+            }
+        }
+        // Puede que todavía no tuviera mensajes: se vuelve a revisar pasados 30 s.
     }
     let mut actual = sesion.to_string();
     for _ in 0..6 {

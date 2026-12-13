@@ -154,8 +154,12 @@ const ajuste = new FitAddon.FitAddon();
 term.loadAddon(ajuste);
 let termAbierta = false;
 
+// Respuestas que xterm.js genera solo (a consultas que vienen en el historial del agente): no son
+// lo que escribiste y no deben llegarle al agente.
+const RESPUESTA_AUTOMATICA = /^(\x1b\[[?>]?[\d;]*[cRn]|\x1b\[\?[\d;]*\$y|\x1b\][^\x07\x1b]*(\x07|\x1b\\))+$/;
 term.onData((d) => {
-  if (actual) invoke('datos', { m: actual.m, id: actual.id, d: aB64(d) });
+  if (!actual || RESPUESTA_AUTOMATICA.test(d)) return;
+  invoke('datos', { m: actual.m, id: actual.id, d: aB64(d) }).catch(() => {});
 });
 
 // Abrir o cerrar el teclado del celular NO cambia el tamaño de la terminal (si lo hiciera, el
@@ -163,7 +167,10 @@ term.onData((d) => {
 // terminal conserva sus filas y queda pegada abajo: se ve el prompt y se esconde lo de arriba.
 // Solo un cambio real (girar el celular, otro ancho) se manda, una vez quieta la pantalla.
 let altoMaximo = 0;
+let anchoVisto = 0;
 let filasSinTeclado = 0;
+// Tamaño de la pantalla normal (la laptop) que se adoptó: mientras siga vigente no se redimensiona.
+let adoptado = null;
 let ultimoEnviado = '';
 let esperaMedir = null;
 
@@ -175,7 +182,17 @@ function ajustarLocal() {
   let p = null;
   try { p = ajuste.proposeDimensions(); } catch (_) {}
   if (!p || !p.cols || !p.rows) return;
+  // Al girar el celular cambia el ancho: se vuelve a medir la altura sin teclado.
+  if (window.innerWidth !== anchoVisto) {
+    anchoVisto = window.innerWidth;
+    altoMaximo = 0;
+    filasSinTeclado = 0;
+  }
   if (window.innerHeight >= altoMaximo) altoMaximo = window.innerHeight;
+  if (adoptado) {
+    if (term.cols !== adoptado[0] || term.rows !== adoptado[1]) term.resize(adoptado[0], adoptado[1]);
+    return;
+  }
   if (!tecladoAbierto()) filasSinTeclado = p.rows;
   const filas = tecladoAbierto() && filasSinTeclado ? filasSinTeclado : p.rows;
   if (term.cols !== p.cols || term.rows !== filas) term.resize(p.cols, filas);
@@ -200,11 +217,15 @@ function medirLuego() {
  *  agente; manda quien la usó por última vez). Si es el tamaño de esta pantalla se vuelve a
  *  ajustar; si es el de otra, se adopta tal cual (lo que no cabe queda fuera) para no romperse. */
 function tamanoRemoto(cols, filas) {
+  cols = Math.max(2, Math.min(500, cols));
+  filas = Math.max(2, Math.min(300, filas));
   let propio = null;
   try { propio = ajuste.proposeDimensions(); } catch (_) {}
   if (propio && propio.cols === cols && (propio.rows === filas || filas === filasSinTeclado)) {
+    adoptado = null;
     ajustarLocal();
   } else {
+    adoptado = [cols, filas];
     ultimoEnviado = '';
     term.clear();
     term.resize(cols, filas);
@@ -290,8 +311,7 @@ function ponerModo(nuevo) {
   $('#term').classList.toggle('oculto', modo === 'chat');
   $('#btn-modo').textContent = modo === 'chat' ? '⌨' : '💬';
   $('#btn-modo').title = modo === 'chat' ? 'Ver la terminal' : 'Ver como chat';
-  const a = buscar(m, id);
-  $('#btn-modo').classList.toggle('oculto', !a || !CON_CHAT.has(a.tipo) || a.externo);
+  adoptado = null;
   if (modo === 'chat') {
     conversacion = [];
     $('#chat').replaceChildren(el('div', 'vacio-chat', 'Cargando la conversación…'));
@@ -337,6 +357,12 @@ function burbuja(msg) {
   return d;
 }
 function conversacionRecibida(desde, mensajes) {
+  // Llegó desalineado (se perdió un tramo): se pide la conversación completa otra vez.
+  if (desde > conversacion.length && actual) {
+    enviar(actual.m, { m: 'soltarconversacion', id: actual.id });
+    setTimeout(() => actual && enviar(actual.m, { m: 'conversacion', id: actual.id }), 300);
+    return;
+  }
   const chat = $('#chat');
   const abajo = chat.scrollHeight - chat.scrollTop - chat.clientHeight < 80;
   if (!conversacion.length) chat.replaceChildren();
@@ -360,10 +386,11 @@ function dibujarTerminal() {
   const a = buscar(actual.m, actual.id);
   if (!a) {
     avisar('El agente ya no existe.');
-    cerrarTerminal();
+    history.back();
     return;
   }
   const [txt] = ESTADOS[a.estado.e] || [''];
+  $('#btn-modo').classList.toggle('oculto', !CON_CHAT.has(a.tipo) || a.externo);
   $('#t-nombre').textContent = a.nombre;
   const sub = [equipos[actual.m].nombre, txt, TIPOS[a.tipo]];
   if (a.modelo) sub.push(a.modelo.replace(/^opencode-go\//, ''));
@@ -383,7 +410,15 @@ document.querySelectorAll('[data-tecla]').forEach((b) => {
 });
 
 /** Responde un permiso; aprobar pide la huella (si está activada). */
-async function responder(m, id, r) {
+async function responder(m, id, r, texto = null) {
+  const a = buscar(m, id);
+  // Un aviso viejo no debe responder otra cosa: el agente tiene que seguir pidiendo ese permiso.
+  const pide = a && a.estado.e === 'permiso' && a.permiso;
+  const actualTxt = pide ? `${a.permiso.accion} ${a.permiso.detalle}`.trim() : '';
+  if (!pide || (texto !== null && texto.trim() !== actualTxt)) {
+    avisar('Ese permiso ya se resolvió o cambió: revisa el agente.');
+    return;
+  }
   const aprobar = r !== 'rechazar';
   if (aprobar && !(await verificarHuella('Aprobar el permiso del agente'))) return;
   enviar(m, { m: 'responder', id, aprobar, siempre: r === 'siempre' });
@@ -554,13 +589,20 @@ function filaEquipo(e = { nombre: '', host: '', usuario: '' }) {
 
 $('#btn-ajustes').onclick = () => {
   $('#a-huella').checked = huellaActiva();
+  $('#a-huella').disabled = !hayBiometria;
   $('#a-equipos').replaceChildren(...equipos.map((e) => filaEquipo(e)));
   $('#dlg-ajustes').showModal();
 };
 $('#a-agregar').onclick = () => $('#a-equipos').append(filaEquipo());
-$('#dlg-ajustes').addEventListener('close', () => {
+$('#dlg-ajustes').addEventListener('close', async () => {
   if ($('#dlg-ajustes').returnValue !== 'guardar') return;
-  localStorage.setItem('huella', $('#a-huella').checked ? 'si' : 'no');
+  const quiere = $('#a-huella').checked;
+  // Apagar la huella exige la huella (si no, cualquiera podría apagarla).
+  if (!quiere && huellaActiva() && !(await verificarHuella('Desactivar el bloqueo con huella'))) {
+    avisar('La huella sigue activa.');
+  } else {
+    localStorage.setItem('huella', quiere ? 'si' : 'no');
+  }
   const nuevos = [...$('#a-equipos').children]
     .map((f) => ({ nombre: f.children[0].value.trim(), host: f.children[1].value.trim(), usuario: f.children[2].value.trim() }))
     .filter((e) => e.nombre && e.host && e.usuario);
@@ -572,16 +614,30 @@ $('#dlg-ajustes').addEventListener('close', () => {
 
 // ---------------------------------------------------------------- huella
 
+// Sin huella ni PIN en el celular no se bloquea (no se podría desbloquear nunca).
+let hayBiometria = false;
+async function revisarBiometria() {
+  try {
+    const s = await invoke('plugin:biometric|status');
+    hayBiometria = !!(s && s.isAvailable);
+  } catch (_) {
+    hayBiometria = false;
+  }
+  return hayBiometria;
+}
 function huellaActiva() {
-  return localStorage.getItem('huella') !== 'no';
+  return hayBiometria && localStorage.getItem('huella') !== 'no';
 }
 
 let desbloqueada = false;
 let ocultaDesde = 0;
+let ultimaHuella = 0;
 
-/** Pide la huella (o el PIN del celular). Sin huella activada, deja pasar. */
+/** Pide la huella (o el PIN del celular). Sin huella activada, deja pasar. Una verificación sirve
+ *  por 15 segundos (así desbloquear y aprobar desde un aviso no la piden dos veces). */
 async function verificarHuella(motivo) {
   if (!huellaActiva()) return true;
+  if (Date.now() - ultimaHuella < 15000) return true;
   try {
     await invoke('plugin:biometric|authenticate', {
       reason: motivo,
@@ -589,6 +645,7 @@ async function verificarHuella(motivo) {
       title: 'PandaColmena',
       cancelTitle: 'Cancelar',
     });
+    ultimaHuella = Date.now();
     return true;
   } catch (e) {
     avisar('No se verificó la huella.');
@@ -605,6 +662,10 @@ async function desbloquear() {
 function bloquear() {
   if (!huellaActiva()) return;
   desbloqueada = false;
+  ultimaHuella = 0;
+  // Nada abierto queda encima del bloqueo.
+  document.querySelectorAll('dialog[open]').forEach((d) => d.close());
+  if (document.activeElement) document.activeElement.blur();
   $('#bloqueo').classList.remove('oculto');
   desbloquear();
 }
@@ -622,7 +683,7 @@ listen('pc-accion', ({ payload: { accion, extra } }) => {
   if (!['aprobar', 'siempre', 'rechazar'].includes(accion) || !extra) return;
   const m = Number(extra.m);
   const id = Number(extra.id);
-  setTimeout(() => responder(m, id, accion), 300);
+  setTimeout(() => responder(m, id, accion, typeof extra.texto === 'string' ? extra.texto : null), 300);
 });
 
 // ---------------------------------------------------------------- historial, pendientes, uso
@@ -830,18 +891,25 @@ async function prepararArchivo(f) {
 $('#archivo').onchange = async () => {
   const f = $('#archivo').files[0];
   if (!f || !actual) return;
-  const { nombre, blob } = await prepararArchivo(f);
-  if (blob.size > 5 * 1024 * 1024) {
-    avisar('El archivo es muy grande (máximo 5 MB).');
-    return;
+  const { m, id } = actual; // el agente de ahora, aunque cambies mientras se prepara
+  try {
+    let { nombre, blob } = await prepararArchivo(f).catch(() => ({ nombre: f.name, blob: f }));
+    if (!blob) blob = f;
+    if (blob.size > 5 * 1024 * 1024) {
+      avisar('El archivo es muy grande (máximo 5 MB).');
+      return;
+    }
+    const datos = await new Promise((r, x) => {
+      const fr = new FileReader();
+      fr.onload = () => r(String(fr.result).split(',')[1] || '');
+      fr.onerror = () => x(fr.error);
+      fr.readAsDataURL(blob);
+    });
+    avisar(`Enviando ${nombre}…`);
+    enviar(m, { m: 'archivo', id, nombre, datos });
+  } catch (e) {
+    avisar(`No se pudo leer el archivo: ${e}`);
   }
-  const datos = await new Promise((r) => {
-    const fr = new FileReader();
-    fr.onload = () => r(String(fr.result).split(',')[1] || '');
-    fr.readAsDataURL(blob);
-  });
-  avisar(`Enviando ${nombre}…`);
-  enviar(actual.m, { m: 'archivo', id: actual.id, nombre, datos });
 };
 
 // ---------------------------------------------------------------- eventos del núcleo
@@ -857,7 +925,7 @@ function mensaje(m, msg) {
       if (!document.hidden) avisar(`${msg.titulo}${msg.texto ? ' · ' + msg.texto : ''}`);
       break;
     case 'error':
-      avisar(`${equipos[m].nombre}: ${msg.texto}`, 7000);
+      avisar(`${equipos[m] ? equipos[m].nombre : 'Equipo'}: ${msg.texto}`, 7000);
       break;
     case 'historial':
       historial[m] = msg.sesiones;
@@ -945,13 +1013,19 @@ function conectar() {
 invoke('visible', { v: true });
 history.replaceState({}, '');
 conectar();
-if (huellaActiva()) bloquear();
-// Primera vez (o equipos sin usuario): se abre la configuración.
-if (!equipos.length || equipos.some((e) => !e.usuario)) $('#btn-ajustes').click();
+(async () => {
+  await revisarBiometria();
+  if (huellaActiva()) {
+    bloquear();
+    while (!desbloqueada) await new Promise((r) => setTimeout(r, 300));
+  }
+  // Primera vez (o equipos sin usuario): se abre la configuración.
+  if (!equipos.length || equipos.some((e) => !e.usuario)) $('#btn-ajustes').click();
+})();
 // Al abrir una terminal se agrega un paso al historial, así «atrás» de Android vuelve a la lista.
 const abrirOriginal = abrir;
 // eslint-disable-next-line no-global-assign
 abrir = (m, id) => {
-  history.pushState({ terminal: true }, '');
   abrirOriginal(m, id);
+  if (actual && actual.m === m && actual.id === id) history.pushState({ terminal: true }, '');
 };

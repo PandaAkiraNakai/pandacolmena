@@ -20,6 +20,8 @@ class ServicioColmena : Service() {
     companion object {
         const val CANAL = "colmena-conexion"
         const val SALIR = "io.pandacolmena.movil.SALIR"
+        /// Id del aviso fijo, lejos de los de los agentes.
+        const val AVISO_FIJO = 0x7fff0001
 
         fun iniciar(ctx: Context) {
             val i = Intent(ctx, ServicioColmena::class.java)
@@ -58,10 +60,11 @@ class ServicioColmena : Service() {
             .addAction(Notification.Action.Builder(null, "Salir", salir).build())
             .build()
         if (Build.VERSION.SDK_INT >= 34) {
-            startForeground(1, aviso, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+            startForeground(AVISO_FIJO, aviso, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
         } else {
-            startForeground(1, aviso)
+            startForeground(AVISO_FIJO, aviso)
         }
-        return START_STICKY
+        // Si el sistema lo mata no se revive solo: sin la app no hay conexiones que mantener.
+        return START_NOT_STICKY
     }
 }

@@ -10,7 +10,7 @@
 use serde::{Deserialize, Serialize};
 use std::io::{self, Read, Write};
 
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 /// Límite de una trama: protege contra basura en el flujo.
 pub const MAX_TRAMA: usize = 8 * 1024 * 1024;
 
@@ -53,6 +53,9 @@ pub enum Estado {
     /// Guardado: el equipo se apagó o el daemon se reinició con el agente abierto. Se reanuda
     /// solo, en su misma conversación, al abrirlo o al escribirle.
     Dormido,
+    /// Un estado que esta versión no conoce (de un daemon más nuevo): no rompe la lista.
+    #[serde(other)]
+    Desconocido,
 }
 
 impl Estado {
@@ -68,6 +71,7 @@ impl Estado {
             Estado::Listo => "Listo",
             Estado::Terminado { .. } => "Terminado",
             Estado::Dormido => "Guardado",
+            Estado::Desconocido => "—",
         }
     }
 }

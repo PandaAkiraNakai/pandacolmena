@@ -63,6 +63,8 @@ pub struct App {
     /// Modelos de IA locales cargados en la gráfica de cada equipo (Ollama).
     locales: Vec<Vec<String>>,
     terminales: HashMap<(usize, u32), vte::Terminal>,
+    /// Agente que estabas mirando cuando se cayó la conexión con su equipo.
+    seleccion_pendiente: Option<(usize, u32)>,
     pub seleccion: Option<(usize, u32)>,
     reconstruyendo: Cell<bool>,
     actualizando: Cell<bool>,
@@ -134,6 +136,7 @@ fn activar(app: &adw::Application) {
         agentes: vec![Vec::new(); n],
         locales: vec![Vec::new(); n],
         terminales: HashMap::new(),
+        seleccion_pendiente: None,
         seleccion: None,
         reconstruyendo: Cell::new(false),
         actualizando: Cell::new(false),
@@ -285,7 +288,7 @@ fn construir(app: &adw::Application) -> Ui {
     cab_lateral.set_show_end_title_buttons(false);
     cab_lateral.set_title_widget(Some(&adw::WindowTitle::new("PandaColmena", "")));
     let btn_nuevo = gtk::Button::from_icon_name("list-add-symbolic");
-    btn_nuevo.set_tooltip_text(Some("Nuevo agente (Ctrl+N)"));
+    btn_nuevo.set_tooltip_text(Some("Nuevo agente (Ctrl+Shift+T)"));
     btn_nuevo.set_action_name(Some("win.nuevo"));
     cab_lateral.pack_start(&btn_nuevo);
     let btn_mascota = gtk::MenuButton::builder().icon_name("face-smile-big-symbolic").tooltip_text("Mascota").build();
@@ -309,7 +312,7 @@ fn construir(app: &adw::Application) -> Ui {
     cerrar.set_visible(false);
     let btn_panel = gtk::ToggleButton::new();
     btn_panel.set_icon_name("sidebar-show-right-symbolic");
-    btn_panel.set_tooltip_text(Some("Detalles (Ctrl+I)"));
+    btn_panel.set_tooltip_text(Some("Detalles (Ctrl+Shift+I)"));
     btn_panel.set_action_name(Some("win.detalles"));
     cab.pack_end(&btn_panel);
     cab.pack_end(&cerrar);
@@ -351,7 +354,7 @@ fn construir(app: &adw::Application) -> Ui {
     let vacio = adw::StatusPage::builder()
         .icon_name("utilities-terminal-symbolic")
         .title("PandaColmena")
-        .description("Elige un agente a la izquierda o crea uno nuevo con Ctrl+N.")
+        .description("Elige un agente a la izquierda o crea uno nuevo con Ctrl+Shift+T.")
         .build();
     pila.add_named(&vacio, Some("vacio"));
     let externo_ir = gtk::Button::with_label("Ir a su ventana");
@@ -545,8 +548,9 @@ fn conectar_senales(estado: &Rc_) {
         guardar_anchos(&e.borrow());
         glib::Propagation::Proceed
     });
-    app.set_accels_for_action("win.nuevo", &["<Ctrl>n"]);
-    app.set_accels_for_action("win.detalles", &["<Ctrl>i"]);
+    // Con Ctrl+Shift (como las terminales): Ctrl+N, Ctrl+I… siguen llegando al programa del agente.
+    app.set_accels_for_action("win.nuevo", &["<Ctrl><Shift>t"]);
+    app.set_accels_for_action("win.detalles", &["<Ctrl><Shift>i"]);
     app.set_accels_for_action("win.aprobar", &["<Ctrl><Shift>y"]);
     app.set_accels_for_action("win.rechazar", &["<Ctrl><Shift>n"]);
 
@@ -697,7 +701,11 @@ fn cerrar_agente(estado: &Rc_) {
             ),
         )
     } else {
-        ("¿Detener el agente?", "Se cierra su proceso. Si es Claude, la conversación queda guardada y puedes reanudarla.".to_string())
+        if ag.estado == Estado::Dormido {
+            ("¿Quitar de la lista?", "Está guardado (sin proceso). Su conversación queda guardada y puedes reanudarla desde las sesiones recientes.".to_string())
+        } else {
+            ("¿Detener el agente?", "Se cierra su proceso. Si es Claude, la conversación queda guardada y puedes reanudarla.".to_string())
+        }
     };
     let d = adw::AlertDialog::new(Some(titulo), Some(&cuerpo));
     d.add_responses(&[("cancelar", "Cancelar"), ("cerrar", "Cerrar")]);
@@ -770,7 +778,7 @@ fn clase_estado(e: &Estado) -> &'static str {
         Estado::Pregunta => "pregunta",
         Estado::Listo => "listo",
         Estado::Terminado { .. } => "terminado",
-        Estado::Dormido => "iniciando",
+        Estado::Dormido | Estado::Desconocido => "iniciando",
     }
 }
 
@@ -918,6 +926,16 @@ fn fila_subagente(s: &pandacolmena_proto::Subagente) -> gtk::ListBoxRow {
 fn mostrar(estado: &Rc_, clave: (usize, u32)) {
     let mut a = estado.borrow_mut();
     let Some(ag) = agente(&a, clave).cloned() else { return };
+    // La terminal que deja de verse se suelta: así otra pantalla (el celular) puede usar su
+    // tamaño, y al volver se adjunta de nuevo con todo lo que mostró.
+    if let Some(previa) = a.seleccion.filter(|p| *p != clave) {
+        if let Some(t) = a.terminales.remove(&previa) {
+            a.ui.pila.remove(&t);
+            if let Some(enl) = a.enlaces.get(previa.0) {
+                enl.enviar(&Cliente::Soltar { id: previa.1 });
+            }
+        }
+    }
     a.seleccion = Some(clave);
     if ag.externo {
         a.ui.externo.set_title(ag.titulo.as_deref().unwrap_or(&ag.nombre));
@@ -1045,6 +1063,8 @@ fn evento(estado: &Rc_, ev: Evento) {
                     }
                 }
                 if a.seleccion.is_some_and(|s| s.0 == m) {
+                    // Se vuelve a abrir solo cuando el equipo reconecte.
+                    a.seleccion_pendiente = a.seleccion;
                     a.seleccion = None;
                     a.ui.pila.set_visible_child_name("vacio");
                 }
@@ -1071,6 +1091,14 @@ fn evento(estado: &Rc_, ev: Evento) {
                 a.agentes[m] = lista;
             }
             reconstruir(estado);
+            // Reconectó el equipo del agente que mirabas: se vuelve a abrir.
+            let pendiente = estado.borrow().seleccion_pendiente.filter(|p| p.0 == m);
+            if let Some(p) = pendiente {
+                estado.borrow_mut().seleccion_pendiente = None;
+                if agente(&estado.borrow(), p).is_some() {
+                    mostrar(estado, p);
+                }
+            }
         }
         Evento::Mensaje(_, Servidor::Modelos { .. }) => {}
         Evento::Mensaje(_, Servidor::Conversacion { .. }) => {}
@@ -1082,8 +1110,11 @@ fn evento(estado: &Rc_, ev: Evento) {
             // Otra pantalla (el celular) tomó la terminal con otro tamaño: se limpia la pantalla
             // para que el agente se redibuje a ese tamaño sin dejar restos del anterior.
             if let Some(t) = estado.borrow().terminales.get(&(m, id)) {
-                if (t.column_count(), t.row_count()) != (cols as i64, filas as i64) {
-                    t.feed(b"\x1b[H\x1b[2J\x1b[3J");
+                let tam = (cols as i64, filas as i64);
+                // El eco de lo que pidió esta misma terminal no limpia nada; y nunca se borra el
+                // historial (\e[3J), solo la pantalla visible.
+                if tam != terminal::ultimo_tamano(t) && (t.column_count(), t.row_count()) != tam {
+                    t.feed(b"\x1b[H\x1b[2J");
                 }
             }
         }
@@ -1116,6 +1147,19 @@ fn evento(estado: &Rc_, ev: Evento) {
             panel::render_pendientes(estado);
         }
         Evento::Mensaje(m, Servidor::Aviso { id, titulo, texto }) => avisar(estado, m, id, titulo, texto),
+        Evento::Mensaje(m, Servidor::Error { texto }) if texto.starts_with("no se pudo reanudar") => {
+            // Se quita su terminal: al volver a abrirlo se adjunta (y se intenta despertar) otra vez.
+            let mut a = estado.borrow_mut();
+            if let Some(clave) = a.seleccion.filter(|s| s.0 == m) {
+                if let Some(t) = a.terminales.remove(&clave) {
+                    a.ui.pila.remove(&t);
+                }
+                a.seleccion = None;
+                a.ui.pila.set_visible_child_name("vacio");
+            }
+            let toast = adw::Toast::new(&format!("{}: {texto}", a.maquinas[m].nombre));
+            a.ui.toasts.add_toast(toast);
+        }
         Evento::Mensaje(m, Servidor::Error { texto }) => {
             let a = estado.borrow();
             let t = adw::Toast::new(&format!("{}: {texto}", a.maquinas[m].nombre));

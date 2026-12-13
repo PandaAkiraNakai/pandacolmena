@@ -9,7 +9,42 @@ use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system}
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io::{Read, Write};
-use std::sync::mpsc::Sender;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{SyncSender, TrySendError};
+use std::sync::Arc;
+
+/// Una conexión con un cliente: su cola de salida (acotada) y la marca para cortarla si se llena
+/// (un cliente que dejó de leer no debe hacer crecer la memoria del daemon sin fin).
+pub struct Conexion {
+    pub tx: SyncSender<Vec<u8>>,
+    pub cortar: Arc<AtomicBool>,
+}
+
+impl Conexion {
+    fn mandar(&self, t: Vec<u8>) {
+        if let Err(TrySendError::Full(_)) = self.tx.try_send(t) {
+            self.cortar.store(true, Ordering::SeqCst);
+        }
+    }
+}
+
+/// Tamaño de terminal razonable (uno absurdo haría reservar gigas de memoria).
+fn acotar(cols: u16, filas: u16) -> (u16, u16) {
+    (cols.clamp(2, 1000), filas.clamp(2, 500))
+}
+
+/// Señal al grupo de procesos del agente, sin bloquear al daemon: primero SIGHUP y, si a los
+/// 3 segundos sigue vivo, SIGKILL.
+fn matar(pid: u32) {
+    thread::spawn(move || {
+        let grupo = format!("-{pid}");
+        let _ = std::process::Command::new("kill").args(["-HUP", "--", &grupo]).status();
+        thread::sleep(std::time::Duration::from_secs(3));
+        if std::path::Path::new(&format!("/proc/{pid}")).exists() {
+            let _ = std::process::Command::new("kill").args(["-KILL", "--", &grupo]).status();
+        }
+    });
+}
 use std::thread;
 
 /// Cuánto de lo que mostró cada agente se guarda para redibujarlo al conectarse.
@@ -18,7 +53,7 @@ const HISTORIAL: usize = 2 * 1024 * 1024;
 pub struct Vivo {
     pub info: Agente,
     /// Sin terminal en las sesiones de Claude abiertas fuera de PandaColmena.
-    escritor: Option<Box<dyn Write + Send>>,
+    escritor: Option<Escritor>,
     master: Option<Box<dyn MasterPty + Send>>,
     hijo: Option<Box<dyn Child + Send + Sync>>,
     historial: VecDeque<u8>,
@@ -31,6 +66,10 @@ pub struct Vivo {
     vistas: HashMap<u64, Vista>,
     /// Se pidió detenerlo: al terminar, sale de la lista.
     quitar_al_salir: bool,
+    /// Ya se procesó la salida de su proceso.
+    finalizado: bool,
+    /// Cuándo lo lanzó este daemon (segundos Unix); None = restaurado o externo.
+    pub lanzado: Option<u64>,
     /// Copia en texto de la pantalla de su terminal (para mostrarla en el chat del celular).
     pantalla: Option<vt100::Parser>,
     /// Se está reanudando (estaba guardado): lo que se escriba espera en `pendiente`.
@@ -51,31 +90,29 @@ struct Vista {
 pub struct Daemon {
     pub maquina: String,
     pub agentes: BTreeMap<u32, Vivo>,
-    conexiones: HashMap<u64, Sender<Vec<u8>>>,
+    conexiones: HashMap<u64, Conexion>,
     siguiente: u32,
     /// Sesiones externas de Claude: session_id → id del agente.
     externos: HashMap<String, u32>,
     /// Modelos de IA locales cargados en Ollama (ver `locales`).
     pub locales: Vec<String>,
     /// (conexión, agente) que reciben la conversación como mensajes (el chat del celular).
-    pub conversaciones: HashSet<(u64, u32)>,
+    /// Valor: número de la suscripción vigente (una nueva reemplaza a la anterior).
+    pub conversaciones: HashMap<(u64, u32), u64>,
     /// Lo último escrito en el archivo de agentes guardados (se reescribe solo si cambia).
     guardado: std::cell::RefCell<Vec<crate::persistencia::Guardado>>,
 }
 
 impl Daemon {
     pub fn new(maquina: String) -> Self {
-        Self { maquina, agentes: BTreeMap::new(), conexiones: HashMap::new(), siguiente: 1, externos: HashMap::new(), locales: Vec::new(), conversaciones: HashSet::new(), guardado: Default::default() }
+        Self { maquina, agentes: BTreeMap::new(), conexiones: HashMap::new(), siguiente: 1, externos: HashMap::new(), locales: Vec::new(), conversaciones: HashMap::new(), guardado: Default::default() }
     }
 
-    pub fn conectar(&mut self, id: u64, tx: Sender<Vec<u8>>) {
-        let _ = tx.send(proto::trama_json(&Servidor::Bienvenida {
-            maquina: self.maquina.clone(),
-            version: proto::VERSION,
-        }));
-        let _ = tx.send(proto::trama_json(&self.lista()));
-        let _ = tx.send(crate::locales::trama(&self.locales));
-        self.conexiones.insert(id, tx);
+    pub fn conectar(&mut self, id: u64, c: Conexion) {
+        c.mandar(proto::trama_json(&Servidor::Bienvenida { maquina: self.maquina.clone(), version: proto::VERSION }));
+        c.mandar(proto::trama_json(&self.lista()));
+        c.mandar(crate::locales::trama(&self.locales));
+        self.conexiones.insert(id, c);
     }
 
     pub fn conectada(&self, conexion: u64) -> bool {
@@ -84,8 +121,13 @@ impl Daemon {
 
     pub fn desconectar(&mut self, id: u64) {
         self.conexiones.remove(&id);
-        self.conversaciones.retain(|(c, _)| *c != id);
-        let mirados: Vec<u32> = self.agentes.values().filter(|a| a.suscriptores.contains(&id)).map(|a| a.info.id).collect();
+        self.conversaciones.retain(|(c, _), _| *c != id);
+        let mirados: Vec<u32> = self
+            .agentes
+            .values()
+            .filter(|a| a.suscriptores.contains(&id) || a.vistas.contains_key(&id))
+            .map(|a| a.info.id)
+            .collect();
         for ag in mirados {
             self.soltar_vista(id, ag);
         }
@@ -95,8 +137,8 @@ impl Daemon {
     }
 
     pub fn enviar(&self, conexion: u64, trama: Vec<u8>) {
-        if let Some(tx) = self.conexiones.get(&conexion) {
-            let _ = tx.send(trama);
+        if let Some(c) = self.conexiones.get(&conexion) {
+            c.mandar(trama);
         }
     }
 
@@ -107,8 +149,8 @@ impl Daemon {
     /// Manda la lista a todas las conexiones (después de cualquier cambio de estado).
     pub fn difundir(&self) {
         let t = proto::trama_json(&self.lista());
-        for tx in self.conexiones.values() {
-            let _ = tx.send(t.clone());
+        for c in self.conexiones.values() {
+            c.mandar(t.clone());
         }
         // Cada cambio de la lista queda guardado (por si se apaga el equipo).
         let lista: Vec<_> = self.agentes.values().filter_map(|a| crate::persistencia::de(&a.info)).collect();
@@ -120,8 +162,8 @@ impl Daemon {
 
     pub fn difundir_locales(&self) {
         let t = crate::locales::trama(&self.locales);
-        for tx in self.conexiones.values() {
-            let _ = tx.send(t.clone());
+        for c in self.conexiones.values() {
+            c.mandar(t.clone());
         }
     }
 
@@ -133,16 +175,16 @@ impl Daemon {
             self.agentes.remove(&id);
         } else {
             a.quitar_al_salir = true;
-            if let Some(h) = a.hijo.as_mut() {
-                let _ = h.kill();
+            if let Some(pid) = a.hijo.as_ref().and_then(|h| h.process_id()) {
+                matar(pid);
             }
         }
     }
 
     pub fn avisar(&self, id: u32, titulo: String, texto: String) {
         let t = proto::trama_json(&Servidor::Aviso { id, titulo, texto });
-        for tx in self.conexiones.values() {
-            let _ = tx.send(t.clone());
+        for c in self.conexiones.values() {
+            c.mandar(t.clone());
         }
     }
 
@@ -295,6 +337,8 @@ impl Daemon {
                 tamano: (0, 0),
                 vistas: HashMap::new(),
                 quitar_al_salir: false,
+                finalizado: false,
+                lanzado: None,
                 despertando: false,
                 pendiente: Vec::new(),
                 leido: None,
@@ -345,6 +389,7 @@ pub fn manejar(daemon: &Compartido, conexion: u64, msg: Cliente) {
             }
         }
         Cliente::Adjuntar { id, cols, filas, movil } => {
+            let (cols, filas) = acotar(cols, filas);
             // Guardado: se reanuda antes de mostrarlo.
             let dormido = daemon.lock().unwrap().agentes.get(&id).is_some_and(|a| a.info.estado == Estado::Dormido);
             if dormido {
@@ -355,6 +400,14 @@ pub fn manejar(daemon: &Compartido, conexion: u64, msg: Cliente) {
                     );
                     return;
                 }
+            }
+            // Si otro lo está despertando, se espera a que tenga terminal (hasta 5 s).
+            for _ in 0..25 {
+                let listo = daemon.lock().unwrap().agentes.get(&id).is_none_or(|a| a.master.is_some() || !a.despertando);
+                if listo {
+                    break;
+                }
+                thread::sleep(std::time::Duration::from_millis(200));
             }
             let mut d = daemon.lock().unwrap();
             let Some(a) = d.agentes.get_mut(&id) else { return };
@@ -386,8 +439,10 @@ pub fn manejar(daemon: &Compartido, conexion: u64, msg: Cliente) {
             if cols == 0 || filas == 0 {
                 return;
             }
+            let (cols, filas) = acotar(cols, filas);
             let mut d = daemon.lock().unwrap();
-            if let Some(a) = d.agentes.get_mut(&id) {
+            // Solo cuenta quien mira la terminal (una vista suelta trabaría el tamaño para siempre).
+            if let Some(a) = d.agentes.get_mut(&id).filter(|a| a.suscriptores.contains(&conexion)) {
                 a.vistas.insert(conexion, Vista { tam: (cols, filas), movil });
             }
             d.tomar_tamano(conexion, id);
@@ -470,9 +525,9 @@ pub fn manejar(daemon: &Compartido, conexion: u64, msg: Cliente) {
             }
         }
         Cliente::Comando { id, texto } => {
-            let mut d = daemon.lock().unwrap();
-            d.escribir(id, texto.as_bytes());
-            d.escribir(id, b"\r");
+            // Por la misma vía que el teclado: si el agente está guardado, lo despierta y espera.
+            datos(daemon, conexion, id, texto.as_bytes());
+            datos(daemon, conexion, id, b"\r");
         }
         Cliente::Detalles { id } => {
             let carpeta = daemon.lock().unwrap().agentes.get(&id).map(|a| a.info.carpeta.clone());
@@ -637,8 +692,30 @@ fn tam(cols: u16, filas: u16) -> PtySize {
 }
 
 /// Comillas simples para pasar argumentos por `sh -c` / `fish -c`.
-fn citar(s: &str) -> String {
-    format!("'{}'", s.replace('\'', "'\\''"))
+/// Escribe en la terminal de un agente desde un hilo propio: el daemon nunca queda esperando a que
+/// el agente lea (si no, con el candado tomado, se colgaría todo).
+#[derive(Clone)]
+pub struct Escritor(std::sync::mpsc::Sender<Vec<u8>>);
+
+impl Escritor {
+    fn nuevo(mut w: Box<dyn Write + Send>) -> Self {
+        let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
+        thread::spawn(move || {
+            for b in rx {
+                if w.write_all(&b).is_err() {
+                    break;
+                }
+                let _ = w.flush();
+            }
+        });
+        Escritor(tx)
+    }
+    fn write_all(&mut self, b: &[u8]) -> std::io::Result<()> {
+        self.0.send(b.to_vec()).map_err(|_| std::io::Error::other("terminal cerrada"))
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
 }
 
 fn expandir(carpeta: &str) -> String {
@@ -698,35 +775,45 @@ fn crear_en(
         reanudar.clone().unwrap_or_else(|| format!("ses_pandacolmena{}{:04x}", proto::ahora(), id))
     });
     let reanudar = if tipo == Tipo::OpenCode { None } else { reanudar };
+    // Los textos que vienen de afuera (tarea, modelo, sesión) NUNCA van dentro del comando: viajan
+    // en variables de entorno y el comando solo las nombra ("$PC_TAREA"). Así no se interpretan,
+    // sea cual sea la shell (fish trata distinto las comillas que bash).
+    let tarea = tarea.filter(|t| !t.trim().is_empty());
+    let mut variables: Vec<(&str, String)> = Vec::new();
     let programa = match tipo {
         Tipo::Claude => {
             let mut p = "claude".to_string();
             if let Some(r) = &reanudar {
-                p += &format!(" --resume {}", citar(r));
+                variables.push(("PC_REANUDAR", r.clone()));
+                p += " --resume \"$PC_REANUDAR\"";
             }
             if let Some(m) = &modelo {
-                p += &format!(" --model {}", citar(m));
+                variables.push(("PC_MODELO", m.clone()));
+                p += " --model \"$PC_MODELO\"";
             }
             if let Some(e) = esfuerzo.as_deref().filter(|e| ["low", "medium", "high", "xhigh", "max"].contains(e)) {
                 p += &format!(" --effort {e}");
             }
-            if let Some(t) = tarea.as_deref().filter(|t| !t.trim().is_empty()) {
-                p += &format!(" {}", citar(t));
+            if let Some(t) = &tarea {
+                // «--»: una tarea que empieza con «-» no se toma como opción de claude.
+                variables.push(("PC_TAREA", t.clone()));
+                p += " -- \"$PC_TAREA\"";
             }
             Some(p)
         }
         Tipo::OpenCode => {
-            let mut p = format!("opencode --session {}", citar(sesion.as_deref().unwrap()));
-            if let Some(t) = tarea.as_deref().filter(|t| !t.trim().is_empty()) {
-                p += &format!(" --prompt {}", citar(t));
+            variables.push(("PC_SESION", sesion.clone().unwrap_or_default()));
+            let mut p = "opencode --session \"$PC_SESION\"".to_string();
+            if let Some(t) = &tarea {
+                variables.push(("PC_TAREA", t.clone()));
+                p += " --prompt=\"$PC_TAREA\"";
             }
             Some(p)
         }
         Tipo::Terminal => None,
         Tipo::HackIA => {
             let m = modelo.as_deref().filter(|m| ["sec", "general", "coder", "vision", "auto"].contains(m)).unwrap_or("sec");
-            let home = std::env::var("HOME").unwrap_or_default();
-            Some(format!("{} --{m}", citar(&format!("{home}/.local/bin/hackia"))))
+            Some(format!("\"$HOME/.local/bin/hackia\" --{m}"))
         }
     };
 
@@ -752,6 +839,9 @@ fn crear_en(
     cmd.env("TERM", "xterm-256color");
     cmd.env("COLORTERM", "truecolor");
     cmd.env("PANDACOLMENA_AGENTE", id.to_string());
+    for (k, v) in &variables {
+        cmd.env(k, v);
+    }
     for v in ["ZELLIJ", "ZELLIJ_PANE_ID", "ZELLIJ_SESSION_NAME", "CLAUDECODE", "KITTY_WINDOW_ID"] {
         cmd.env_remove(v);
     }
@@ -800,6 +890,14 @@ fn crear_en(
         // Al reanudar un guardado se conserva lo suyo: cuándo se creó, su título, quién lo mira
         // y lo que le escribiste mientras despertaba.
         let previo = reusar.and_then(|i| d.agentes.remove(&i));
+        if reusar.is_some() && previo.is_none() {
+            // Lo cerraste mientras despertaba: no vuelve a aparecer.
+            drop(d);
+            if let Some(pid) = hijo.process_id() {
+                matar(pid);
+            }
+            return Ok(());
+        }
         let mut info = info;
         let (mut suscriptores, mut vistas, mut pendiente, despertando) = (HashSet::new(), HashMap::new(), Vec::new(), previo.is_some());
         if let Some(p) = previo {
@@ -813,7 +911,7 @@ fn crear_en(
             id,
             Vivo {
                 info,
-                escritor: Some(escritor),
+                escritor: Some(Escritor::nuevo(escritor)),
                 pantalla: std::num::NonZeroU16::new(36)
                     .zip(std::num::NonZeroU16::new(120))
                     .map(|(f, c)| vt100::Parser::new(f, c, 0)),
@@ -825,6 +923,8 @@ fn crear_en(
                 tamano: (120, 36),
                 vistas,
                 quitar_al_salir: false,
+                finalizado: false,
+                lanzado: Some(proto::ahora()),
                 despertando,
                 pendiente: std::mem::take(&mut pendiente),
                 leido: None,
@@ -851,12 +951,11 @@ fn crear_en(
                     String::from_utf8_lossy(&h).contains("» ")
                 };
                 if listo {
-                    if let Some(w) = a.escritor.as_mut() {
+                    if let Some(mut w) = a.escritor.clone() {
+                        drop(g);
                         let _ = w.write_all(t.replace('\n', " ").as_bytes());
-                        let _ = w.flush();
                         thread::sleep(std::time::Duration::from_millis(80));
                         let _ = w.write_all(b"\r");
-                        let _ = w.flush();
                     }
                     return;
                 }
@@ -890,7 +989,7 @@ fn crear_en(
                 }
             }
         }
-        // El proceso terminó: espera su código sin tener el candado tomado.
+        // El proceso terminó (la terminal se cerró): espera su código sin tener el candado tomado.
         let mut codigo = None;
         for _ in 0..50 {
             let r = d.lock().unwrap().agentes.get_mut(&id).and_then(|a| a.hijo.as_mut().map(|h| h.try_wait()));
@@ -903,15 +1002,47 @@ fn crear_en(
                 _ => break,
             }
         }
-        let mut g = d.lock().unwrap();
-        if g.agentes.get(&id).is_some_and(|a| a.quitar_al_salir) {
-            g.agentes.remove(&id);
-        } else {
-            g.cambiar_estado(id, Estado::Terminado { codigo });
+        finalizar(&d, id, codigo);
+    });
+    // Vigilante: si el programa sale pero algún proceso hijo deja la terminal abierta, la terminal
+    // nunca da fin de archivo; esto lo detecta igual.
+    let d = daemon.clone();
+    thread::spawn(move || loop {
+        thread::sleep(std::time::Duration::from_secs(1));
+        let r = {
+            let mut g = d.lock().unwrap();
+            match g.agentes.get_mut(&id) {
+                None => break,
+                Some(a) if a.finalizado => break,
+                Some(a) => a.hijo.as_mut().map(|h| h.try_wait()),
+            }
+        };
+        match r {
+            Some(Ok(Some(st))) => {
+                finalizar(&d, id, Some(st.exit_code() as i32));
+                break;
+            }
+            Some(Ok(None)) => {}
+            _ => break,
         }
-        g.difundir();
     });
     Ok(())
+}
+
+/// El proceso del agente terminó (una sola vez aunque lo detecten el lector y el vigilante).
+fn finalizar(d: &Compartido, id: u32, codigo: Option<i32>) {
+    let mut g = d.lock().unwrap();
+    let Some(a) = g.agentes.get_mut(&id) else { return };
+    if a.finalizado || a.hijo.is_none() {
+        return;
+    }
+    a.finalizado = true;
+    if a.quitar_al_salir {
+        g.agentes.remove(&id);
+    } else {
+        g.cambiar_estado(id, Estado::Terminado { codigo });
+    }
+    g.difundir();
 }
 
 /// Aprobar o rechazar el permiso pendiente.
@@ -1101,7 +1232,13 @@ fn tiempo(seg: u64) -> String {
 /// Id del agente al que va un hook o una statusline: el de PandaColmena, o una sesión externa.
 fn resolver(d: &mut Daemon, agente: u32, datos: &Value, pid: Option<u32>) -> Option<u32> {
     if agente != 0 {
-        return d.agentes.contains_key(&agente).then_some(agente);
+        // Con «exec», el proceso del agente ES claude: si el pid no coincide, el aviso viene de
+        // otro claude que corre dentro del agente y se trata como una sesión externa.
+        let propio = d.agentes.get(&agente).and_then(|a| a.hijo.as_ref()).and_then(|h| h.process_id());
+        match (pid, propio) {
+            (Some(p), Some(q)) if p != q => {}
+            _ => return d.agentes.contains_key(&agente).then_some(agente),
+        }
     }
     let sesion = datos.get("session_id").and_then(Value::as_str)?;
     // Los subagentes comparten session_id con su sesión: no crean agentes aparte.
@@ -1121,6 +1258,10 @@ fn num(v: &Value, ruta: &str) -> Option<f64> {
 /// Uso, contexto, costo, modelo y effort desde el JSON de la statusline. Devuelve si cambió algo.
 fn aplicar_statusline(d: &mut Daemon, id: u32, v: &Value) -> bool {
     let Some(a) = d.agentes.get_mut(&id) else { return false };
+    // Un claude que corre dentro de una terminal no le pone modelo ni uso a la terminal.
+    if a.info.tipo != Tipo::Claude {
+        return false;
+    }
     let antes = a.info.clone();
     let uso = Uso {
         contexto_pct: num(v, "/context_window/used_percentage"),
@@ -1207,12 +1348,17 @@ fn revisar_nombre(d: &mut Daemon, id: u32, ruta: Option<&str>) -> bool {
             None => return false,
         },
     };
-    let (desde, mut visto) = match &a.leido {
+    let (mut desde, mut visto) = match &a.leido {
         Some((r, n, v)) if *r == ruta => (*n, v.clone()),
         _ => (0, None),
     };
     let Ok(mut f) = std::fs::File::open(&ruta) else { return false };
     let largo = f.metadata().map(|m| m.len()).unwrap_or(0);
+    // La primera vez se lee solo el final (Claude Code repite su nombre cada tanto): una conversación
+    // de cientos de MB no congela al daemon mientras tiene el candado.
+    if desde == 0 && largo > 512 * 1024 {
+        desde = largo - 512 * 1024;
+    }
     if largo <= desde || f.seek(SeekFrom::Start(desde)).is_err() {
         return false;
     }
@@ -1468,6 +1614,8 @@ pub fn restaurar(d: &mut Daemon) {
                 tamano: (0, 0),
                 vistas: HashMap::new(),
                 quitar_al_salir: false,
+                finalizado: false,
+                lanzado: None,
                 despertando: false,
                 pendiente: Vec::new(),
                 leido: None,

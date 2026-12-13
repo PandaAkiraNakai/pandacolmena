@@ -348,5 +348,6 @@ pub fn pedir_detalles(a: &App) {
 
 /// ¿El agente es Claude con terminal propia? (los selectores de modelo y effort solo sirven ahí)
 pub fn controlable(ag: &Agente) -> bool {
-    ag.tipo == Tipo::Claude && !ag.externo && !matches!(ag.estado, Estado::Terminado { .. })
+    // Solo esperando tu mensaje: en un permiso o una pregunta, el Enter de «/model» respondería.
+    ag.tipo == Tipo::Claude && !ag.externo && ag.estado == Estado::Listo
 }

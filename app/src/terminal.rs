@@ -51,18 +51,31 @@ pub fn nueva(enlace: Enlace, id: u32) -> vte::Terminal {
         t.set_colors(Some(&fg), Some(&bg), &refs);
     }
 
-    // Lo que escribes (teclado, pegar, ratón) va al agente.
+    // Lo que escribes (teclado, pegar, ratón) va al agente. Las respuestas que VTE da solo a las
+    // consultas que vienen en el historial (al adjuntarse) no son tuyas y no se mandan.
     let e = enlace.clone();
-    t.connect_commit(move |_, texto, _| e.datos(id, texto.as_bytes()));
+    t.connect_commit(move |t, texto, _| {
+        if !t.has_focus() || es_respuesta_automatica(texto) {
+            return;
+        }
+        e.datos(id, texto.as_bytes())
+    });
+
+    // Último tamaño que esta terminal informó (para reconocer el eco del daemon).
+    let ultimo = Rc::new(Cell::new((0i64, 0i64)));
+    unsafe {
+        t.set_data("pc-ultimo", ultimo.clone());
+    }
 
     // Al volver a esta terminal (clic o foco) recupera su tamaño, si el celular la había tomado.
+    // Solo una vez adjuntada (antes no mira y el daemon la ignoraría).
     let foco = gtk::EventControllerFocus::new();
     {
-        let (e, tw) = (enlace.clone(), t.downgrade());
+        let (e, tw, ultimo) = (enlace.clone(), t.downgrade(), ultimo.clone());
         foco.connect_enter(move |_| {
             if let Some(t) = tw.upgrade() {
                 let (c, f) = (t.column_count(), t.row_count());
-                if c > 1 && f > 1 {
+                if ultimo.get() != (0, 0) && t.is_mapped() && c > 1 && f > 1 {
                     e.enviar(&Cliente::Tamano { id, cols: c as u16, filas: f as u16, movil: false });
                 }
             }
@@ -71,7 +84,6 @@ pub fn nueva(enlace: Enlace, id: u32) -> vte::Terminal {
     t.add_controller(foco);
 
     // Tamaño: se informa al daemon cuando cambia (columnas × filas).
-    let ultimo = Rc::new(Cell::new((0i64, 0i64)));
     let tw = t.downgrade();
     glib::timeout_add_local(std::time::Duration::from_millis(250), move || {
         let Some(t) = tw.upgrade() else { return glib::ControlFlow::Break };
@@ -89,4 +101,19 @@ pub fn nueva(enlace: Enlace, id: u32) -> vte::Terminal {
         glib::ControlFlow::Continue
     });
     t
+}
+
+/// Último tamaño que la terminal le informó al daemon.
+pub fn ultimo_tamano(t: &vte::Terminal) -> (i64, i64) {
+    unsafe { t.data::<Rc<Cell<(i64, i64)>>>("pc-ultimo").map(|p| p.as_ref().get()).unwrap_or((0, 0)) }
+}
+
+/// Respuestas que la terminal genera sola (atributos del dispositivo, posición del cursor, colores…).
+fn es_respuesta_automatica(texto: &str) -> bool {
+    use std::sync::OnceLock;
+    static RE: OnceLock<regex::Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| {
+        regex::Regex::new(r"^(\x1b\[[?>]?[\d;]*[cRn]|\x1b\[\?[\d;]*\$y|\x1bP[^\x1b]*\x1b\\|\x1b\][^\x07\x1b]*(\x07|\x1b\\))+$").unwrap()
+    });
+    re.is_match(texto)
 }

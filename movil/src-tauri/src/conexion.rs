@@ -26,6 +26,8 @@ const PUENTE: &str = "$HOME/.local/bin/pandacolmenad puente";
 #[derive(Default)]
 pub struct Estado {
     salidas: Mutex<Vec<mpsc::UnboundedSender<Vec<u8>>>>,
+    /// Si cada equipo está conectado ahora: sin conexión no se encola nada (se avisa al tiro).
+    conectadas: Mutex<Vec<Arc<AtomicBool>>>,
     /// Sube al reconfigurar los equipos: las tareas viejas se detienen solas.
     generacion: Arc<AtomicU64>,
     /// La app está en pantalla: los avisos se ven en ella, sin notificación de Android.
@@ -44,13 +46,17 @@ pub struct Equipo {
 pub fn conectar(app: AppHandle, estado: State<Estado>, equipos: Vec<Equipo>) {
     let generacion = estado.generacion.fetch_add(1, Ordering::SeqCst) + 1;
     let mut salidas = estado.salidas.lock().unwrap();
+    let mut conectadas = estado.conectadas.lock().unwrap();
     salidas.clear();
+    conectadas.clear();
     for (m, eq) in equipos.into_iter().enumerate() {
         let (tx, rx) = mpsc::unbounded_channel();
         salidas.push(tx);
+        let conectada = Arc::new(AtomicBool::new(false));
+        conectadas.push(conectada.clone());
         let (app, gen, visible) = (app.clone(), estado.generacion.clone(), estado.visible.clone());
         tauri::async_runtime::spawn(async move {
-            mantener(app, m, eq, rx, gen, generacion, visible).await;
+            mantener(app, m, eq, rx, gen, generacion, visible, conectada).await;
         });
     }
 }
@@ -75,6 +81,11 @@ pub fn visible(estado: State<Estado>, v: bool) {
 }
 
 fn mandar(estado: &Estado, m: usize, trama: Vec<u8>) -> Result<(), String> {
+    // Sin conexión falla al momento: nada queda en cola para entregarse minutos después.
+    let viva = estado.conectadas.lock().unwrap().get(m).is_some_and(|c| c.load(Ordering::SeqCst));
+    if !viva {
+        return Err("sin conexión con ese equipo".into());
+    }
     let s = estado.salidas.lock().unwrap();
     let tx = s.get(m).ok_or("equipo desconocido")?;
     tx.send(trama).map_err(|_| "sin conexión".to_string())
@@ -89,11 +100,16 @@ async fn mantener(
     gen: Arc<AtomicU64>,
     mia: u64,
     visible: Arc<AtomicBool>,
+    conectada: Arc<AtomicBool>,
 ) {
     let mut espera = 2u64;
     while gen.load(Ordering::SeqCst) == mia {
         let _ = app.emit("pc-conexion", json!({ "m": m, "estado": "conectando", "texto": eq.host }));
-        let r = sesion(&app, m, &eq, &mut rx, &gen, mia, &visible).await;
+        let r = sesion(&app, m, &eq, &mut rx, &gen, mia, &visible, &conectada).await;
+        // Si llegó a conectarse, la próxima espera vuelve a ser corta.
+        if conectada.swap(false, Ordering::SeqCst) {
+            espera = 2;
+        }
         if gen.load(Ordering::SeqCst) != mia {
             return;
         }
@@ -119,7 +135,10 @@ impl client::Handler for Manejador {
     type Error = russh::Error;
 
     /// Confianza en el primer uso: se guarda la huella de cada equipo y después debe coincidir.
+    /// (Un candado evita que dos equipos que conectan a la vez se pisen el archivo.)
     async fn check_server_key(&mut self, clave: &russh::keys::PublicKeyOrCertificate) -> Result<bool, Self::Error> {
+        static CANDADO: Mutex<()> = Mutex::new(());
+        let _g = CANDADO.lock().unwrap();
         let huella = match clave {
             russh::keys::PublicKeyOrCertificate::PublicKey { key, .. } => key.fingerprint(Default::default()).to_string(),
             russh::keys::PublicKeyOrCertificate::Certificate(c) => c.public_key().fingerprint(Default::default()).to_string(),
@@ -132,7 +151,10 @@ impl client::Handler for Manejador {
                 if let Some(d) = self.conocidas.parent() {
                     let _ = std::fs::create_dir_all(d);
                 }
-                let _ = std::fs::write(&self.conocidas, format!("{lineas}{} {huella}\n", self.host));
+                use std::io::Write;
+                if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&self.conocidas) {
+                    let _ = writeln!(f, "{} {huella}", self.host);
+                }
                 Ok(true)
             }
         }
@@ -147,6 +169,7 @@ async fn sesion(
     gen: &AtomicU64,
     mia: u64,
     visible: &AtomicBool,
+    conectada: &AtomicBool,
 ) -> Result<(), String> {
     let conocidas = app.path().app_data_dir().map_err(|e| e.to_string())?.join("equipos_conocidos");
     let cfg = Arc::new(client::Config {
@@ -168,12 +191,18 @@ async fn sesion(
     let canal = s.channel_open_session().await.map_err(|e| e.to_string())?;
     canal.exec(true, PUENTE).await.map_err(|e| e.to_string())?;
     let (mut lector, mut escritor) = tokio::io::split(canal.into_stream());
+    // Nada viejo de antes de conectar.
+    while rx.try_recv().is_ok() {}
 
     escritor
         .write_all(&proto::trama_json(&Cliente::Hola { version: proto::VERSION }))
         .await
         .map_err(|e| e.to_string())?;
+    if gen.load(Ordering::SeqCst) != mia {
+        return Ok(());
+    }
     crate::registrar(&format!("{}: conectada", eq.nombre));
+    conectada.store(true, Ordering::SeqCst);
     let _ = app.emit("pc-conexion", json!({ "m": m, "estado": "conectada", "texto": eq.nombre }));
 
     let mut buf: Vec<u8> = Vec::with_capacity(64 * 1024);
@@ -200,6 +229,42 @@ async fn sesion(
     }
 }
 
+/// Id del aviso de un agente (lejos del 1, que es el aviso fijo del servicio).
+fn id_aviso(m: usize, id: u64) -> i32 {
+    (1000 + (m as i64) * 100_000 + (id as i64 % 100_000)).min(i32::MAX as i64) as i32
+}
+
+/// Avisos de permiso mostrados (para quitarlos cuando el permiso se resuelve).
+fn avisados() -> &'static Mutex<std::collections::HashSet<i32>> {
+    static A: std::sync::OnceLock<Mutex<std::collections::HashSet<i32>>> = std::sync::OnceLock::new();
+    A.get_or_init(|| Mutex::new(std::collections::HashSet::new()))
+}
+
+fn quitar_avisos_resueltos(app: &AppHandle, m: usize, msg: &Value) {
+    let en_permiso: std::collections::HashSet<i32> = msg
+        .get("lista")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|a| a.pointer("/estado/e").and_then(Value::as_str) == Some("permiso"))
+        .filter_map(|a| a.get("id").and_then(Value::as_u64))
+        .map(|id| id_aviso(m, id))
+        .collect();
+    let lo = id_aviso(m, 0);
+    let hi = lo + 100_000;
+    let quitar: Vec<i32> = {
+        let mut av = avisados().lock().unwrap();
+        let q: Vec<i32> = av.iter().copied().filter(|n| *n >= lo && *n < hi && !en_permiso.contains(n)).collect();
+        for n in &q {
+            av.remove(n);
+        }
+        q
+    };
+    if !quitar.is_empty() {
+        let _ = app.notification().remove_active(quitar);
+    }
+}
+
 /// Saca las tramas completas del búfer y se las pasa a la interfaz.
 fn tramas(app: &AppHandle, m: usize, buf: &mut Vec<u8>, visible: &AtomicBool) -> Result<(), String> {
     let b64 = base64::engine::general_purpose::STANDARD;
@@ -218,23 +283,32 @@ fn tramas(app: &AppHandle, m: usize, buf: &mut Vec<u8>, visible: &AtomicBool) ->
         match t[0] {
             0 => {
                 let Ok(msg) = serde_json::from_slice::<Value>(&t[1..]) else { continue };
-                if msg.get("m").and_then(Value::as_str) == Some("aviso") && !visible.load(Ordering::SeqCst) {
+                let tipo = msg.get("m").and_then(Value::as_str);
+                if tipo == Some("aviso") && !visible.load(Ordering::SeqCst) {
                     let titulo = msg.get("titulo").and_then(Value::as_str).unwrap_or("PandaColmena");
                     let texto = msg.get("texto").and_then(Value::as_str).unwrap_or("");
                     let id = msg.get("id").and_then(Value::as_u64).unwrap_or(0);
-                    // Un aviso por agente (el nuevo reemplaza al anterior); si pide permiso, con botones.
+                    // Un aviso por agente (el nuevo reemplaza al anterior); si pide permiso, con botones
+                    // y con el detalle del permiso, para no aprobar otro distinto con un aviso viejo.
+                    let nid = id_aviso(m, id);
                     let mut b = app
                         .notification()
                         .builder()
-                        .id((m as i32) * 100_000 + id as i32)
+                        .id(nid)
                         .title(titulo)
                         .body(texto)
                         .extra("m", m)
-                        .extra("id", id);
+                        .extra("id", id)
+                        .extra("texto", texto);
                     if titulo.ends_with("pide permiso") {
                         b = b.action_type_id("permiso");
+                        avisados().lock().unwrap().insert(nid);
                     }
                     let _ = b.show();
+                }
+                // Un permiso resuelto en otro lado: se quita su aviso.
+                if tipo == Some("agentes") {
+                    quitar_avisos_resueltos(app, m, &msg);
                 }
                 let _ = app.emit("pc-mensaje", json!({ "m": m, "msg": msg }));
             }

@@ -121,10 +121,16 @@ fn de_base64(t: &str) -> Option<Vec<u8>> {
 pub fn guardar_adjunto(carpeta: &str, nombre: &str, datos: &str) -> Result<String, String> {
     let bytes = de_base64(datos).ok_or("el archivo llegó dañado")?;
     let dir = PathBuf::from(carpeta).join(".adjuntos-colmena");
+    // Un enlace simbólico (p. ej. en un repositorio ajeno) podría mandar los archivos a otro lado.
+    if std::fs::symlink_metadata(&dir).is_ok_and(|m| !m.is_dir()) {
+        return Err(".adjuntos-colmena no es una carpeta normal".into());
+    }
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let gi = dir.join(".gitignore");
-    if !gi.exists() {
-        let _ = std::fs::write(&gi, "# Adjuntos que mandaste desde el celular a los agentes de PandaColmena.\n*\n");
+    if std::fs::symlink_metadata(&gi).is_err() {
+        if let Ok(mut f) = std::fs::OpenOptions::new().write(true).create_new(true).open(&gi) {
+            let _ = f.write_all(b"# Adjuntos que mandaste desde el celular a los agentes de PandaColmena.\n*\n");
+        }
     }
     let limpio: String = nombre
         .chars()
@@ -140,9 +146,19 @@ pub fn guardar_adjunto(carpeta: &str, nombre: &str, datos: &str) -> Result<Strin
         .output()
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
         .unwrap_or_default();
-    let ruta = dir.join(format!("{fecha}-{limpio}"));
-    std::fs::write(&ruta, bytes).map_err(|e| e.to_string())?;
-    Ok(ruta.to_string_lossy().to_string())
+    // Archivo nuevo (nunca uno existente ni un enlace): si el nombre choca, se le agrega un número.
+    for n in 0..100 {
+        let ruta = if n == 0 { dir.join(format!("{fecha}-{limpio}")) } else { dir.join(format!("{fecha}-{n}-{limpio}")) };
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&ruta) {
+            Ok(mut f) => {
+                f.write_all(&bytes).map_err(|e| e.to_string())?;
+                return Ok(ruta.to_string_lossy().to_string());
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    Err("demasiados archivos con el mismo nombre".into())
 }
 
 // ------------------------------------------------------------------ uso

@@ -96,17 +96,33 @@ fn servir() -> io::Result<()> {
 
 /// Atiende una conexión: un hilo escribe lo que le encolan y este lee los mensajes.
 fn atender(daemon: Compartido, id: u64, flujo: UnixStream) -> io::Result<()> {
-    let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
+    // Cola acotada: si el cliente deja de leer (p. ej. el celular perdió la red sin cerrar la
+    // conexión), se llena, se marca para cortar y la conexión se cierra.
+    let (tx, rx) = std::sync::mpsc::sync_channel::<Vec<u8>>(4096);
+    let cortar = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let mut escritor = flujo.try_clone()?;
+    let _ = escritor.set_write_timeout(Some(std::time::Duration::from_secs(60)));
+    let marca = cortar.clone();
     thread::spawn(move || {
-        for trama in rx {
-            if escritor.write_all(&trama).is_err() {
+        use std::sync::atomic::Ordering;
+        use std::sync::mpsc::RecvTimeoutError;
+        loop {
+            if marca.load(Ordering::SeqCst) {
                 break;
+            }
+            match rx.recv_timeout(std::time::Duration::from_secs(1)) {
+                Ok(trama) => {
+                    if escritor.write_all(&trama).is_err() {
+                        break;
+                    }
+                }
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => break,
             }
         }
         let _ = escritor.shutdown(std::net::Shutdown::Both);
     });
-    daemon.lock().unwrap().conectar(id, tx);
+    daemon.lock().unwrap().conectar(id, agentes::Conexion { tx, cortar });
 
     let mut lector = io::BufReader::with_capacity(64 * 1024, flujo);
     while let Some(trama) = proto::leer(&mut lector)? {
@@ -171,7 +187,9 @@ fn reenviar(es_estado: bool) -> io::Result<()> {
     let mut entrada = String::new();
     io::stdin().read_to_string(&mut entrada)?;
     let agente = std::env::var("PANDACOLMENA_AGENTE").ok().and_then(|v| v.parse::<u32>().ok()).unwrap_or(0);
-    let pid = if agente == 0 { pid_de_claude() } else { None };
+    // Siempre el pid del claude que llamó: así el daemon distingue al agente de un claude que
+    // corre dentro de él (que hereda PANDACOLMENA_AGENTE).
+    let pid = pid_de_claude();
     if agente == 0 && pid.is_none() {
         return Ok(());
     }

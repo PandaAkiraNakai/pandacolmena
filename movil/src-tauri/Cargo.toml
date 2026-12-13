@@ -1,6 +1,6 @@
 [package]
 name = "pandacolmena-movil"
-version = "0.3.0"
+version = "0.3.1"
 edition = "2021"
 description = "PandaColmena en el celular: controla los agentes de la laptop y la torre por SSH (Tailscale)"
 

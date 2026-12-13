@@ -14,30 +14,36 @@ use std::time::Duration;
 const MAX_TEXTO: usize = 6000;
 
 pub fn suscribir(daemon: &Compartido, conexion: u64, id: u32) {
-    if !daemon.lock().unwrap().conversaciones.insert((conexion, id)) {
-        return;
-    }
+    // Cada suscripción tiene su número: si se pide de nuevo, la anterior se detiene sola y esta
+    // empieza desde cero (manda la conversación completa y la pantalla).
+    static SIGUIENTE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let mia = SIGUIENTE.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    daemon.lock().unwrap().conversaciones.insert((conexion, id), mia);
     let d = daemon.clone();
     thread::spawn(move || {
         let mut enviados: Vec<Mensaje> = Vec::new();
+        let mut primera = true;
+        let mut adopcion_revisada = false;
         let mut pantalla_enviada = String::new();
         let mut claude = LectorClaude::default();
         loop {
             let info = {
                 let g = d.lock().unwrap();
-                if !g.conversaciones.contains(&(conexion, id)) || !g.conectada(conexion) {
+                if g.conversaciones.get(&(conexion, id)) != Some(&mia) || !g.conectada(conexion) {
                     return;
                 }
                 g.agentes.get(&id).map(|a| {
                     // La pantalla solo cuando el agente pide algo en su terminal (o recién arranca:
                     // Claude pregunta si confías en la carpeta antes de empezar).
-                    let pide = matches!(a.info.estado, Estado::Iniciando | Estado::Permiso | Estado::Pregunta);
+                    // «Iniciando» solo en Claude: ahí pregunta si confías en la carpeta.
+                    let pide = matches!(a.info.estado, Estado::Permiso | Estado::Pregunta)
+                        || (a.info.estado == Estado::Iniciando && a.info.tipo == Tipo::Claude);
                     let pantalla = if pide { g.pantalla_de(id).unwrap_or_default() } else { String::new() };
                     (a.info.tipo, a.info.sesion.clone(), g.transcripcion_de(id), pantalla)
                 })
             };
             let Some((tipo, sesion, ruta, pantalla)) = info else {
-                d.lock().unwrap().conversaciones.remove(&(conexion, id));
+                d.lock().unwrap().conversaciones.retain(|k, v| !(*k == (conexion, id) && *v == mia));
                 return;
             };
             let mensajes = match (tipo, sesion) {
@@ -45,11 +51,35 @@ pub fn suscribir(daemon: &Compartido, conexion: u64, id: u32) {
                 (Tipo::OpenCode, Some(s)) => crate::opencode::mensajes(&s).map(|v| de_opencode(&v)).unwrap_or_default(),
                 _ => Vec::new(),
             };
+            // OpenCode sin mensajes: quizá su interfaz usa otra sesión (se adopta una vez).
+            if mensajes.is_empty() && tipo == Tipo::OpenCode && !adopcion_revisada {
+                adopcion_revisada = true;
+                if crate::opencode::adoptar(&d, id) {
+                    continue;
+                }
+            }
             // Desde dónde cambió (el último mensaje puede seguir creciendo mientras el agente escribe).
             let desde = enviados.iter().zip(&mensajes).take_while(|(a, b)| a == b).count();
-            if desde < mensajes.len() || mensajes.len() < enviados.len() {
-                let t = proto::trama_json(&Servidor::Conversacion { id, desde, mensajes: mensajes[desde..].to_vec() });
-                d.lock().unwrap().enviar(conexion, t);
+            if primera || desde < mensajes.len() || mensajes.len() < enviados.len() {
+                primera = false;
+                // En partes de ~1 MB: una conversación larga no pasa del tamaño máximo de una trama.
+                let mut ini = desde;
+                let mut parte: Vec<Mensaje> = Vec::new();
+                let mut bytes = 0usize;
+                for (i, m) in mensajes.iter().enumerate().skip(desde) {
+                    bytes += m.texto.len() + 40;
+                    parte.push(m.clone());
+                    if bytes > 1_000_000 || i + 1 == mensajes.len() {
+                        let t = proto::trama_json(&Servidor::Conversacion { id, desde: ini, mensajes: std::mem::take(&mut parte) });
+                        d.lock().unwrap().enviar(conexion, t);
+                        ini = i + 1;
+                        bytes = 0;
+                    }
+                }
+                if desde >= mensajes.len() {
+                    let t = proto::trama_json(&Servidor::Conversacion { id, desde, mensajes: Vec::new() });
+                    d.lock().unwrap().enviar(conexion, t);
+                }
                 enviados = mensajes;
             }
             if pantalla != pantalla_enviada {
