@@ -1,5 +1,9 @@
 # PandaColmena
 
+> Tus agentes de IA, de todos tus computadores, en un solo panal.
+
+<!-- profile-excerpt -->**Centro de mando para agentes de IA** (Claude Code, OpenCode, IA local) repartidos en varios PC Linux: daemon en **Rust** por equipo que mantiene cada agente en su propia PTY y sigue su estado por hooks, statusline y SSE, app de escritorio **GTK4 + libadwaita + VTE** y app **Android (Tauri 2)** que entra por **Tailscale SSH**, con vista de chat sincronizada y avisos en segundo plano. Enrutador que elige agente, modelo y effort según la tarea y tu cuota de Claude, permisos con un botón, papelera de sesiones y botón para liberar la VRAM de los modelos locales. Cero servicios externos.<!-- /profile-excerpt -->
+
 Organiza y controla tus agentes de IA para programar (**Claude Code**, **OpenCode** y otros
 programas de terminal) en todos tus computadores desde un solo lugar: una app de escritorio para
 Linux (GTK4 + libadwaita) y una app para Android. El celular **no corre ninguna IA**: se conecta a
@@ -89,3 +93,5 @@ Necesita el SDK y el NDK de Android y `tauri-cli` 2. La firma de la versión rel
 ## Licencia
 
 MIT
+
+// rust · gtk4 · tauri · android · tailscale · claude-code · opencode
