@@ -5,7 +5,7 @@ members = ["proto", "daemon", "app"]
 exclude = ["movil"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.5.0"
 edition = "2024"
 
 [profile.release]

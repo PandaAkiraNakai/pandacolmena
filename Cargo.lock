@@ -612,7 +612,7 @@ dependencies = [
 
 [[package]]
 name = "pandacolmena"
-version = "0.1.0"
+version = "0.5.0"
 dependencies = [
  "async-channel",
  "gtk4",
@@ -625,7 +625,7 @@ dependencies = [
 
 [[package]]
 name = "pandacolmena-proto"
-version = "0.1.0"
+version = "0.5.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -633,7 +633,7 @@ dependencies = [
 
 [[package]]
 name = "pandacolmenad"
-version = "0.1.0"
+version = "0.5.0"
 dependencies = [
  "pandacolmena-proto",
  "portable-pty",
