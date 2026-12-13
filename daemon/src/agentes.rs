@@ -418,6 +418,16 @@ pub fn manejar(daemon: &Compartido, conexion: u64, msg: Cliente) {
             let (ant, _) = a.historial.as_slices();
             let mut todo = ant.to_vec();
             todo.extend_from_slice(a.historial.as_slices().1);
+            // El historial tiene tope: lo que el agente activó al arrancar (pantalla alternativa,
+            // mouse para desplazarse con el touchpad, pegado entre corchetes…) puede haberse caído.
+            // Se repite al final el estado vigente, que lleva la copia de su pantalla.
+            if let Some(p) = a.pantalla.as_ref() {
+                let s = p.screen();
+                if s.alternate_screen() {
+                    todo.extend_from_slice(b"\x1b[?1049h");
+                }
+                todo.extend_from_slice(s.input_mode_formatted().as_bytes());
+            }
             a.vistas.insert(conexion, Vista { tam: (cols, filas), movil });
             let manda = !movil || !a.vistas.values().any(|o| !o.movil);
             // Tamaño con que se dibujará: el de esta pantalla si manda, si no el que ya tiene.

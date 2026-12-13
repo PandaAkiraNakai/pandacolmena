@@ -156,7 +156,7 @@ let termAbierta = false;
 
 // Respuestas que xterm.js genera solo (a consultas que vienen en el historial del agente): no son
 // lo que escribiste y no deben llegarle al agente.
-const RESPUESTA_AUTOMATICA = /^(\x1b\[[?>]?[\d;]*[cRn]|\x1b\[\?[\d;]*\$y|\x1b\][^\x07\x1b]*(\x07|\x1b\\))+$/;
+const RESPUESTA_AUTOMATICA = /^(\x1b\[[?>]?[\d;]*[cRnt]|\x1b\[\?[\d;]*\$y|\x1b\][^\x07\x1b]*(\x07|\x1b\\))+$/;
 term.onData((d) => {
   if (!actual || RESPUESTA_AUTOMATICA.test(d)) return;
   invoke('datos', { m: actual.m, id: actual.id, d: aB64(d) }).catch(() => {});
