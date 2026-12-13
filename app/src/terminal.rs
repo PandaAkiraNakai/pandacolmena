@@ -51,11 +51,12 @@ pub fn nueva(enlace: Enlace, id: u32) -> vte::Terminal {
         t.set_colors(Some(&fg), Some(&bg), &refs);
     }
 
-    // Lo que escribes (teclado, pegar, ratón) va al agente. Las respuestas que VTE da solo a las
-    // consultas que vienen en el historial (al adjuntarse) no son tuyas y no se mandan.
+    // Lo que escribes (teclado, pegar, ratón y rueda del touchpad, aunque la terminal no tenga el
+    // foco) va al agente. Las respuestas que VTE da sola a las consultas que vienen en el historial
+    // (al adjuntarse) no son tuyas y no se mandan.
     let e = enlace.clone();
-    t.connect_commit(move |t, texto, _| {
-        if !t.has_focus() || es_respuesta_automatica(texto) {
+    t.connect_commit(move |_, texto, _| {
+        if es_respuesta_automatica(texto) {
             return;
         }
         e.datos(id, texto.as_bytes())
