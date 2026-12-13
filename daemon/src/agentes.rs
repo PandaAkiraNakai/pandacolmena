@@ -31,6 +31,9 @@ pub struct Vivo {
     vistas: HashMap<u64, Vista>,
     /// Se pidió detenerlo: al terminar, sale de la lista.
     quitar_al_salir: bool,
+    /// Se está reanudando (estaba guardado): lo que se escriba espera en `pendiente`.
+    despertando: bool,
+    pendiente: Vec<u8>,
     /// Conversación de Claude ya leída: (ruta, bytes leídos, último nombre de /rename visto).
     leido: Option<(String, u64, Option<String>)>,
 }
@@ -54,11 +57,13 @@ pub struct Daemon {
     pub locales: Vec<String>,
     /// (conexión, agente) que reciben la conversación como mensajes (el chat del celular).
     pub conversaciones: HashSet<(u64, u32)>,
+    /// Lo último escrito en el archivo de agentes guardados (se reescribe solo si cambia).
+    guardado: std::cell::RefCell<Vec<crate::persistencia::Guardado>>,
 }
 
 impl Daemon {
     pub fn new(maquina: String) -> Self {
-        Self { maquina, agentes: BTreeMap::new(), conexiones: HashMap::new(), siguiente: 1, externos: HashMap::new(), locales: Vec::new(), conversaciones: HashSet::new() }
+        Self { maquina, agentes: BTreeMap::new(), conexiones: HashMap::new(), siguiente: 1, externos: HashMap::new(), locales: Vec::new(), conversaciones: HashSet::new(), guardado: Default::default() }
     }
 
     pub fn conectar(&mut self, id: u64, tx: Sender<Vec<u8>>) {
@@ -103,6 +108,12 @@ impl Daemon {
         for tx in self.conexiones.values() {
             let _ = tx.send(t.clone());
         }
+        // Cada cambio de la lista queda guardado (por si se apaga el equipo).
+        let lista: Vec<_> = self.agentes.values().filter_map(|a| crate::persistencia::de(&a.info)).collect();
+        if *self.guardado.borrow() != lista {
+            crate::persistencia::escribir(&lista);
+            *self.guardado.borrow_mut() = lista;
+        }
     }
 
     pub fn difundir_locales(&self) {
@@ -115,7 +126,8 @@ impl Daemon {
     /// Detiene un agente propio; al terminar sale de la lista (si ya terminó, sale al tiro).
     pub fn detener(&mut self, id: u32) {
         let Some(a) = self.agentes.get_mut(&id) else { return };
-        if matches!(a.info.estado, Estado::Terminado { .. }) {
+        // Terminado o guardado (sin proceso): sale de la lista al tiro.
+        if matches!(a.info.estado, Estado::Terminado { .. }) || a.hijo.is_none() {
             self.agentes.remove(&id);
         } else {
             a.quitar_al_salir = true;
@@ -275,6 +287,8 @@ impl Daemon {
                 tamano: (0, 0),
                 vistas: HashMap::new(),
                 quitar_al_salir: false,
+                despertando: false,
+                pendiente: Vec::new(),
                 leido: None,
             },
         );
@@ -323,6 +337,17 @@ pub fn manejar(daemon: &Compartido, conexion: u64, msg: Cliente) {
             }
         }
         Cliente::Adjuntar { id, cols, filas, movil } => {
+            // Guardado: se reanuda antes de mostrarlo.
+            let dormido = daemon.lock().unwrap().agentes.get(&id).is_some_and(|a| a.info.estado == Estado::Dormido);
+            if dormido {
+                if let Err(e) = despertar(daemon, id) {
+                    daemon.lock().unwrap().enviar(
+                        conexion,
+                        proto::trama_json(&Servidor::Error { texto: format!("no se pudo reanudar: {e}") }),
+                    );
+                    return;
+                }
+            }
             let mut d = daemon.lock().unwrap();
             let Some(a) = d.agentes.get_mut(&id) else { return };
             if a.master.is_none() {
@@ -590,8 +615,25 @@ fn expandir(carpeta: &str) -> String {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn crear(
     daemon: &Compartido,
+    tipo: Tipo,
+    carpeta: String,
+    nombre: Option<String>,
+    modelo: Option<String>,
+    tarea: Option<String>,
+    reanudar: Option<String>,
+    esfuerzo: Option<String>,
+) -> std::io::Result<()> {
+    crear_en(daemon, None, tipo, carpeta, nombre, modelo, tarea, reanudar, esfuerzo)
+}
+
+/// Lanza un agente. Con `reusar` ocupa el lugar (y el id) de un agente guardado que se reanuda.
+#[allow(clippy::too_many_arguments)]
+fn crear_en(
+    daemon: &Compartido,
+    reusar: Option<u32>,
     tipo: Tipo,
     carpeta: String,
     nombre: Option<String>,
@@ -604,16 +646,21 @@ fn crear(
     if !std::path::Path::new(&carpeta).is_dir() {
         return Err(std::io::Error::other(format!("la carpeta {carpeta} no existe")));
     }
-    let id = {
-        let mut d = daemon.lock().unwrap();
-        let id = d.siguiente;
-        d.siguiente += 1;
-        id
+    let id = match reusar {
+        Some(id) => id,
+        None => {
+            let mut d = daemon.lock().unwrap();
+            let id = d.siguiente;
+            d.siguiente += 1;
+            id
+        }
     };
-    // OpenCode: la sesión la elige PandaColmena, así sabe exactamente cuál es la de este agente.
+    // OpenCode: la sesión la elige PandaColmena, así sabe exactamente cuál es la de este agente
+    // (al reanudar se usa la que ya tenía).
     let sesion = (tipo == Tipo::OpenCode).then(|| {
-        format!("ses_pandacolmena{}{:04x}", proto::ahora(), id)
+        reanudar.clone().unwrap_or_else(|| format!("ses_pandacolmena{}{:04x}", proto::ahora(), id))
     });
+    let reanudar = if tipo == Tipo::OpenCode { None } else { reanudar };
     let programa = match tipo {
         Tipo::Claude => {
             let mut p = "claude".to_string();
@@ -648,7 +695,7 @@ fn crear(
 
     // OpenCode con modelo: se crea la sesión antes, así la tarea inicial ya usa ese modelo.
     let mut modelo_pendiente = None;
-    if let (Some(s), Some(m)) = (&sesion, &modelo) {
+    if let (Some(s), Some(m), None) = (&sesion, &modelo, reusar) {
         if let Err(e) = opencode::crear_sesion(s, &carpeta, m) {
             eprintln!("pandacolmenad: no se pudo crear la sesión {s} con {m}: {e}");
             modelo_pendiente = Some((s.clone(), m.clone()));
@@ -701,7 +748,7 @@ fn crear(
         cambio: ahora,
         sesion: sesion.clone().or(reanudar),
         tarea,
-        esfuerzo: None,
+        esfuerzo: esfuerzo.clone(),
         titulo: None,
         turnos: 0,
         turno_desde: None,
@@ -713,6 +760,18 @@ fn crear(
     };
     {
         let mut d = daemon.lock().unwrap();
+        // Al reanudar un guardado se conserva lo suyo: cuándo se creó, su título, quién lo mira
+        // y lo que le escribiste mientras despertaba.
+        let previo = reusar.and_then(|i| d.agentes.remove(&i));
+        let mut info = info;
+        let (mut suscriptores, mut vistas, mut pendiente, despertando) = (HashSet::new(), HashMap::new(), Vec::new(), previo.is_some());
+        if let Some(p) = previo {
+            info.creado = p.info.creado;
+            info.titulo = p.info.titulo;
+            suscriptores = p.suscriptores;
+            vistas = p.vistas;
+            pendiente = p.pendiente;
+        }
         d.agentes.insert(
             id,
             Vivo {
@@ -721,11 +780,13 @@ fn crear(
                 master: Some(par.master),
                 hijo: Some(hijo),
                 historial: VecDeque::with_capacity(64 * 1024),
-                suscriptores: HashSet::new(),
+                suscriptores,
                 tareas_pendientes: VecDeque::new(),
                 tamano: (120, 36),
-                vistas: HashMap::new(),
+                vistas,
                 quitar_al_salir: false,
+                despertando,
+                pendiente: std::mem::take(&mut pendiente),
                 leido: None,
             },
         );
@@ -1303,5 +1364,150 @@ fn copiar_y_borrar(origen: &std::path::Path, destino: &std::path::Path) -> std::
     } else {
         fs::copy(origen, destino)?;
         fs::remove_file(origen)
+    }
+}
+
+/// Al arrancar: los agentes que estaban abiertos cuando se apagó el equipo vuelven como «Guardado».
+pub fn restaurar(d: &mut Daemon) {
+    let lista = crate::persistencia::leer();
+    for g in &lista {
+        let info = Agente {
+            id: g.id,
+            nombre: g.nombre.clone(),
+            tipo: g.tipo,
+            carpeta: g.carpeta.clone(),
+            modelo: g.modelo.clone(),
+            estado: Estado::Dormido,
+            permiso: None,
+            subagentes: Vec::new(),
+            creado: g.creado,
+            cambio: proto::ahora(),
+            sesion: g.sesion.clone(),
+            tarea: None,
+            esfuerzo: g.esfuerzo.clone(),
+            titulo: g.titulo.clone(),
+            turnos: 0,
+            turno_desde: None,
+            tareas: Vec::new(),
+            uso: None,
+            externo: false,
+            pid: None,
+            mascota: None,
+        };
+        d.agentes.insert(
+            g.id,
+            Vivo {
+                info,
+                escritor: None,
+                master: None,
+                hijo: None,
+                historial: VecDeque::new(),
+                suscriptores: HashSet::new(),
+                tareas_pendientes: VecDeque::new(),
+                tamano: (0, 0),
+                vistas: HashMap::new(),
+                quitar_al_salir: false,
+                despertando: false,
+                pendiente: Vec::new(),
+                leido: None,
+            },
+        );
+        d.siguiente = d.siguiente.max(g.id + 1);
+    }
+    *d.guardado.borrow_mut() = lista;
+}
+
+/// Alias de modelo que entiende `claude --model` (la statusline guarda el nombre para mostrar).
+fn alias_claude(m: &str) -> bool {
+    ["opus", "sonnet", "haiku", "fable"].contains(&m) || m.starts_with("claude-")
+}
+
+/// Reanuda un agente guardado en su misma conversación (mismo id, mismo lugar en la lista). Lo
+/// que se le escribió mientras dormía se le entrega cuando termina de cargar.
+pub fn despertar(daemon: &Compartido, id: u32) -> std::io::Result<()> {
+    let info = {
+        let mut d = daemon.lock().unwrap();
+        let Some(a) = d.agentes.get_mut(&id) else { return Ok(()) };
+        if a.info.estado != Estado::Dormido || a.despertando {
+            return Ok(());
+        }
+        a.despertando = true;
+        a.info.clone()
+    };
+    let modelo = match info.tipo {
+        Tipo::Claude => info.modelo.filter(|m| alias_claude(m)),
+        Tipo::HackIA => info.modelo,
+        _ => None,
+    };
+    let r = crear_en(daemon, Some(id), info.tipo, info.carpeta, Some(info.nombre), modelo, None, info.sesion, info.esfuerzo);
+    if r.is_err() {
+        if let Some(a) = daemon.lock().unwrap().agentes.get_mut(&id) {
+            a.despertando = false;
+        }
+        return r;
+    }
+    // Listo para recibir: ya mostró algo y lleva un rato sin cambiar.
+    let d = daemon.clone();
+    thread::spawn(move || {
+        let (mut largo, mut quieto) = (0usize, 0u32);
+        for _ in 0..100 {
+            thread::sleep(std::time::Duration::from_millis(300));
+            let n = d.lock().unwrap().agentes.get(&id).map(|a| a.historial.len()).unwrap_or(0);
+            if n > 0 && n == largo {
+                quieto += 1;
+                if quieto >= 5 {
+                    break;
+                }
+            } else {
+                quieto = 0;
+                largo = n;
+            }
+        }
+        let mut g = d.lock().unwrap();
+        let Some(a) = g.agentes.get_mut(&id) else { return };
+        let pendiente = std::mem::take(&mut a.pendiente);
+        a.despertando = false;
+        if let Some(w) = a.escritor.as_mut() {
+            // Texto y Enter por separado (como al escribir a mano).
+            let (texto, enter) = match pendiente.last() {
+                Some(b'\r') => (&pendiente[..pendiente.len() - 1], true),
+                _ => (&pendiente[..], false),
+            };
+            let _ = w.write_all(texto);
+            let _ = w.flush();
+            if enter {
+                drop(g);
+                thread::sleep(std::time::Duration::from_millis(120));
+                let mut g = d.lock().unwrap();
+                if let Some(w) = g.agentes.get_mut(&id).and_then(|a| a.escritor.as_mut()) {
+                    let _ = w.write_all(b"\r");
+                    let _ = w.flush();
+                }
+            }
+        }
+    });
+    Ok(())
+}
+
+/// Lo que escribe una pantalla. A un agente guardado se le reanuda y se le entrega al despertar.
+pub fn datos(daemon: &Compartido, conexion: u64, id: u32, bytes: &[u8]) {
+    let despertar_ahora = {
+        let mut d = daemon.lock().unwrap();
+        let Some(a) = d.agentes.get_mut(&id) else { return };
+        if a.info.estado == Estado::Dormido || a.despertando {
+            a.pendiente.extend_from_slice(bytes);
+            a.info.estado == Estado::Dormido && !a.despertando
+        } else {
+            d.escribir_desde(conexion, id, bytes);
+            false
+        }
+    };
+    if despertar_ahora {
+        let d = daemon.clone();
+        thread::spawn(move || {
+            if let Err(e) = despertar(&d, id) {
+                d.lock().unwrap().enviar(conexion, proto::trama_json(&Servidor::Error { texto: format!("no se pudo reanudar: {e}") }));
+            }
+        });
     }
 }

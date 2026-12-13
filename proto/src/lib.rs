@@ -50,6 +50,9 @@ pub enum Estado {
     Listo,
     /// El proceso salió.
     Terminado { codigo: Option<i32> },
+    /// Guardado: el equipo se apagó o el daemon se reinició con el agente abierto. Se reanuda
+    /// solo, en su misma conversación, al abrirlo o al escribirle.
+    Dormido,
 }
 
 impl Estado {
@@ -64,6 +67,7 @@ impl Estado {
             Estado::Pregunta => "Te pregunta",
             Estado::Listo => "Listo",
             Estado::Terminado { .. } => "Terminado",
+            Estado::Dormido => "Guardado",
         }
     }
 }

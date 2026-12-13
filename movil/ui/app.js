@@ -19,6 +19,7 @@ const ESTADOS = {
   iniciando: ['Iniciando', 'iniciando'], trabajando: ['Trabajando', 'trabajando'],
   permiso: ['Pide permiso', 'permiso-c'], pregunta: ['Te pregunta', 'pregunta'],
   listo: ['Listo', 'listo'], terminado: ['Terminado', 'terminado'],
+  dormido: ['Guardado', 'iniciando'],
 };
 const TIPOS = { claude: 'Claude', opencode: 'OpenCode', hackia: 'HackIA', terminal: 'Terminal' };
 

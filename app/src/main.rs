@@ -770,6 +770,7 @@ fn clase_estado(e: &Estado) -> &'static str {
         Estado::Pregunta => "pregunta",
         Estado::Listo => "listo",
         Estado::Terminado { .. } => "terminado",
+        Estado::Dormido => "iniciando",
     }
 }
 

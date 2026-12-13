@@ -9,6 +9,7 @@
 //! de Claude Code y los eventos del servicio de OpenCode.
 
 mod agentes;
+mod persistencia;
 mod conversacion;
 mod enrutador;
 mod locales;
@@ -58,6 +59,8 @@ fn servir() -> io::Result<()> {
     eprintln!("pandacolmenad: escuchando en {} ({maquina})", ruta.display());
 
     let daemon: Compartido = Arc::new(Mutex::new(agentes::Daemon::new(maquina)));
+    // Los agentes que estaban abiertos al apagar el equipo vuelven como «Guardado».
+    agentes::restaurar(&mut daemon.lock().unwrap());
     opencode::vigilar(daemon.clone());
     locales::vigilar(daemon.clone());
     // Quita las sesiones externas de Claude que ya se cerraron.
@@ -107,7 +110,7 @@ fn atender(daemon: Compartido, id: u64, flujo: UnixStream) -> io::Result<()> {
     let mut lector = io::BufReader::with_capacity(64 * 1024, flujo);
     while let Some(trama) = proto::leer(&mut lector)? {
         match trama {
-            Trama::Datos(agente, bytes) => daemon.lock().unwrap().escribir_desde(id, agente, &bytes),
+            Trama::Datos(agente, bytes) => agentes::datos(&daemon, id, agente, &bytes),
             Trama::Json(j) => match serde_json::from_slice::<Cliente>(&j) {
                 Ok(msg) => agentes::manejar(&daemon, id, msg),
                 Err(e) => daemon.lock().unwrap().enviar(
