@@ -415,12 +415,11 @@ pub fn manejar(daemon: &Compartido, conexion: u64, msg: Cliente) {
                 return;
             }
             a.suscriptores.insert(conexion);
-            let (ant, _) = a.historial.as_slices();
-            let mut todo = ant.to_vec();
-            todo.extend_from_slice(a.historial.as_slices().1);
             // El historial tiene tope: lo que el agente activó al arrancar (pantalla alternativa,
             // mouse para desplazarse con el touchpad, pegado entre corchetes…) puede haberse caído.
-            // Se repite al final el estado vigente, que lleva la copia de su pantalla.
+            // Se pone primero el estado vigente (lo sabe la copia de su pantalla), así el historial
+            // se dibuja ya en la pantalla correcta y con el mouse activo.
+            let mut todo: Vec<u8> = Vec::with_capacity(a.historial.len() + 64);
             if let Some(p) = a.pantalla.as_ref() {
                 let s = p.screen();
                 if s.alternate_screen() {
@@ -428,6 +427,9 @@ pub fn manejar(daemon: &Compartido, conexion: u64, msg: Cliente) {
                 }
                 todo.extend_from_slice(s.input_mode_formatted().as_bytes());
             }
+            let (ant, pos) = a.historial.as_slices();
+            todo.extend_from_slice(ant);
+            todo.extend_from_slice(pos);
             a.vistas.insert(conexion, Vista { tam: (cols, filas), movil });
             let manda = !movil || !a.vistas.values().any(|o| !o.movil);
             // Tamaño con que se dibujará: el de esta pantalla si manda, si no el que ya tiene.
@@ -442,7 +444,14 @@ pub fn manejar(daemon: &Compartido, conexion: u64, msg: Cliente) {
                 }
                 a.tamano = (0, 0);
             }
-            d.redimensionar(id, t);
+            drop(d);
+            // El tamaño real un instante después: si los dos cambios llegan juntos, algunos agentes
+            // (OpenCode) los toman como uno solo, no ven cambio y no se redibujan.
+            let d = daemon.clone();
+            thread::spawn(move || {
+                thread::sleep(std::time::Duration::from_millis(150));
+                d.lock().unwrap().redimensionar(id, t);
+            });
         }
         Cliente::Soltar { id } => daemon.lock().unwrap().soltar_vista(conexion, id),
         Cliente::Tamano { id, cols, filas, movil } => {

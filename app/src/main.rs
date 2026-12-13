@@ -957,7 +957,13 @@ fn mostrar(estado: &Rc_, clave: (usize, u32)) {
         }
         a.ui.pila.set_visible_child_name(&nombre);
         if let Some(t) = a.terminales.get(&clave) {
-            t.grab_focus();
+            // El foco cuando ya está a la vista (recién creada todavía no se puede enfocar).
+            let tw = t.downgrade();
+            glib::idle_add_local_once(move || {
+                if let Some(t) = tw.upgrade() {
+                    t.grab_focus();
+                }
+            });
         }
     }
     panel::pedir_detalles(&a);

@@ -84,6 +84,21 @@ pub fn nueva(enlace: Enlace, id: u32) -> vte::Terminal {
     }
     t.add_controller(foco);
 
+    // El foco sigue al mouse: al pasar el puntero sobre la terminal, lo que escribes va al agente
+    // sin tener que hacer clic (si no, se queda en la barra lateral donde lo elegiste).
+    let movimiento = gtk::EventControllerMotion::new();
+    {
+        let tw = t.downgrade();
+        movimiento.connect_enter(move |_, _, _| {
+            if let Some(t) = tw.upgrade() {
+                if !t.has_focus() {
+                    t.grab_focus();
+                }
+            }
+        });
+    }
+    t.add_controller(movimiento);
+
     // Tamaño: se informa al daemon cuando cambia (columnas × filas).
     let tw = t.downgrade();
     glib::timeout_add_local(std::time::Duration::from_millis(250), move || {
