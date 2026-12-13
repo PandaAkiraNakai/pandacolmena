@@ -31,6 +31,8 @@ tus computadores y usa los agentes que corren en ellos.
 ### Funciones
 
 - Agentes de varios computadores en una sola lista, con su estado en vivo.
+- Las sesiones sobreviven a apagar el equipo: vuelven como «Guardado» y se reanudan en su misma
+  conversación al abrirlas o al escribirles.
 - Aprobar o rechazar permisos con un botón.
 - **Enrutador**: al crear un agente, un modelo rápido de OpenCode lee la tarea y elige agente,
   modelo y effort (lo difícil a Claude, lo simple a modelos de OpenCode Go; si vas alto en tus
@@ -71,6 +73,8 @@ Description=PandaColmena: mantiene vivos los agentes de IA y reporta su estado
 [Service]
 ExecStart=%h/.local/bin/pandacolmenad
 Restart=on-failure
+# Al apagar, el daemon se detiene antes que los agentes: quedan guardados y se reanudan después.
+KillMode=mixed
 
 [Install]
 WantedBy=default.target
