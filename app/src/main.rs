@@ -1046,6 +1046,9 @@ fn evento(estado: &Rc_, ev: Evento) {
         Evento::Datos(m, id, bytes) => {
             if let Some(t) = estado.borrow().terminales.get(&(m, id)) {
                 t.feed(&bytes);
+                if bytes.windows(5).any(|w| w == b"\x1b]52;") {
+                    terminal::portapapeles_osc52(t, &bytes);
+                }
             }
         }
         Evento::Conectada(m, host) => {

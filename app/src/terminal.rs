@@ -99,6 +99,74 @@ pub fn nueva(enlace: Enlace, id: u32) -> vte::Terminal {
     }
     t.add_controller(movimiento);
 
+    // Copiar y pegar: Ctrl+Shift+C / Ctrl+Shift+V (antes de que la tecla llegue al agente).
+    // Con agentes que usan el mouse (OpenCode, Claude), para seleccionar texto de la terminal se
+    // arrastra con Shift; o se selecciona en el agente, que copia solo (ver `portapapeles_osc52`).
+    let teclas = gtk::EventControllerKey::new();
+    teclas.set_propagation_phase(gtk::PropagationPhase::Capture);
+    {
+        let tw = t.downgrade();
+        teclas.connect_key_pressed(move |_, tecla, _, mods| {
+            let Some(t) = tw.upgrade() else { return glib::Propagation::Proceed };
+            let ctrl_shift = mods.contains(gdk::ModifierType::CONTROL_MASK) && mods.contains(gdk::ModifierType::SHIFT_MASK);
+            if ctrl_shift && matches!(tecla, gdk::Key::C | gdk::Key::c) {
+                t.copy_clipboard_format(vte::Format::Text);
+                return glib::Propagation::Stop;
+            }
+            if ctrl_shift && matches!(tecla, gdk::Key::V | gdk::Key::v) {
+                t.paste_clipboard();
+                return glib::Propagation::Stop;
+            }
+            glib::Propagation::Proceed
+        });
+    }
+    t.add_controller(teclas);
+
+    // Clic derecho: menú con Copiar y Pegar.
+    let menu = gtk::gio::Menu::new();
+    menu.append(Some("Copiar"), Some("terminal.copiar"));
+    menu.append(Some("Pegar"), Some("terminal.pegar"));
+    let acciones = gtk::gio::SimpleActionGroup::new();
+    {
+        let tw = t.downgrade();
+        let copiar = gtk::gio::SimpleAction::new("copiar", None);
+        copiar.connect_activate(move |_, _| {
+            if let Some(t) = tw.upgrade() {
+                t.copy_clipboard_format(vte::Format::Text);
+            }
+        });
+        acciones.add_action(&copiar);
+        let tw = t.downgrade();
+        let pegar = gtk::gio::SimpleAction::new("pegar", None);
+        pegar.connect_activate(move |_, _| {
+            if let Some(t) = tw.upgrade() {
+                t.paste_clipboard();
+            }
+        });
+        acciones.add_action(&pegar);
+    }
+    t.insert_action_group("terminal", Some(&acciones));
+    let emergente = gtk::PopoverMenu::from_model(Some(&menu));
+    emergente.set_parent(&t);
+    emergente.set_has_arrow(false);
+    let derecho = gtk::GestureClick::new();
+    derecho.set_button(gdk::BUTTON_SECONDARY);
+    derecho.set_propagation_phase(gtk::PropagationPhase::Capture);
+    {
+        let (tw, emergente) = (t.downgrade(), emergente.clone());
+        derecho.connect_pressed(move |g, _, x, y| {
+            if tw.upgrade().is_none() {
+                return;
+            }
+            emergente.set_pointing_to(Some(&gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
+            emergente.popup();
+            g.set_state(gtk::EventSequenceState::Claimed);
+        });
+    }
+    t.add_controller(derecho);
+    // El menú cuelga de la terminal: se suelta al destruirla (al cambiar de agente se recrea).
+    t.connect_destroy(move |_| emergente.unparent());
+
     // Tamaño: se informa al daemon cuando cambia (columnas × filas).
     let tw = t.downgrade();
     glib::timeout_add_local(std::time::Duration::from_millis(250), move || {
@@ -132,4 +200,27 @@ fn es_respuesta_automatica(texto: &str) -> bool {
         regex::Regex::new(r"^(\x1b\[[?>]?[\d;]*[cRnt]|\x1b\[\?[\d;]*\$y|\x1bP[^\x1b]*\x1b\\|\x1b\][^\x07\x1b]*(\x07|\x1b\\))+$").unwrap()
     });
     re.is_match(texto)
+}
+
+/// Lo que el agente copia con OSC 52 (`ESC ] 52 ; c ; <base64> BEL`): VTE no lo maneja, así que la
+/// app lo pone en tu portapapeles. Es lo que hace OpenCode al seleccionar texto con el mouse.
+pub fn portapapeles_osc52(t: &vte::Terminal, datos: &[u8]) {
+    let mut i = 0;
+    while let Some(p) = datos[i..].windows(5).position(|w| w == b"\x1b]52;") {
+        let ini = i + p + 5;
+        let resto = &datos[ini..];
+        let fin = resto.iter().position(|&b| b == 0x07).or_else(|| resto.windows(2).position(|w| w == b"\x1b\\"));
+        let Some(fin) = fin else { return };
+        let cuerpo = String::from_utf8_lossy(&resto[..fin]).to_string();
+        i = ini + fin;
+        // «c;<base64>» (o «p;…»); «?» es una consulta del agente y no se responde.
+        let Some((_, b64)) = cuerpo.split_once(';') else { continue };
+        if b64 == "?" || b64.is_empty() {
+            continue;
+        }
+        let bytes = glib::base64_decode(b64);
+        if let Ok(texto) = String::from_utf8(bytes) {
+            t.clipboard().set_text(&texto);
+        }
+    }
 }
